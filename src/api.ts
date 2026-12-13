@@ -1,0 +1,154 @@
+import { invoke, convertFileSrc } from "@tauri-apps/api/core";
+
+export type Kind = "folder" | "note" | "message" | "link" | "photo" | "video" | "audio" | "doc" | "board";
+
+export interface Item {
+  name: string;
+  title: string;
+  suffix: string;
+  path: string;
+  kind: Kind;
+  size: number;
+  modified: number;
+  preview: string | null;
+  url: string | null;
+  subtitle: string | null;
+  /** Protected from deletion. */
+  locked: boolean;
+  /** Not locked itself, but inside a locked folder (so also protected). */
+  lock_inherited: boolean;
+}
+
+export interface FolderNode {
+  name: string;
+  path: string;
+  locked: boolean;
+  children: FolderNode[];
+}
+
+export const api = {
+  getVault: () => invoke<string | null>("get_vault"),
+  defaultVaultPath: () => invoke<string>("default_vault_path"),
+  setVault: (path: string) => invoke<string>("set_vault", { path }),
+  listFolders: () => invoke<FolderNode[]>("list_folders"),
+  listItems: (folder: string) => invoke<Item[]>("list_items", { folder }),
+  getItem: (path: string) => invoke<Item>("get_item", { path }),
+  setFolderOrder: (parent: string, names: string[]) => invoke<void>("set_folder_order", { parent, names }),
+  setLock: (path: string, locked: boolean) => invoke<void>("set_lock", { path, locked }),
+  createFolder: (parent: string, name: string) => invoke<string>("create_folder", { parent, name }),
+  rename: (path: string, newTitle: string) => invoke<string>("rename_entry", { path, newTitle }),
+  remove: (path: string) => invoke<void>("delete_entry", { path }),
+  move: (path: string, destFolder: string) => invoke<string>("move_entry", { path, destFolder }),
+  createNote: (folder: string, title: string) => invoke<string>("create_note", { folder, title }),
+  createBoard: (folder: string, title: string) => invoke<string>("create_board", { folder, title }),
+  readText: (path: string) => invoke<string>("read_text", { path }),
+  writeText: (path: string, content: string) => invoke<void>("write_text", { path, content }),
+  saveLink: (folder: string, url: string, title: string) => invoke<string>("save_link", { folder, url, title }),
+  updateLink: (path: string, url: string) => invoke<void>("update_link", { path, url }),
+  saveMessage: (m: { folder: string; title: string; sender: string; source: string; date: string; text: string }) =>
+    invoke<string>("save_message", m),
+  importFiles: (folder: string, paths: string[]) =>
+    invoke<{ imported: number; errors: string[] }>("import_files", { folder, paths }),
+  absPath: (path: string) => invoke<string>("abs_path", { path }),
+  openItem: (path: string) => invoke<void>("open_item", { path }),
+  revealItem: (path: string) => invoke<void>("reveal_item", { path }),
+  openUrl: (url: string) => invoke<void>("open_url", { url }),
+  search: (query: string, folder?: string) => invoke<Item[]>("search", { query, folder: folder ?? null }),
+};
+
+/** Turn a vault-relative path into a URL the webview can load (images, video, pdf). */
+export function fileUrl(vaultRoot: string, rel: string): string {
+  const sep = vaultRoot.includes("\\") ? "\\" : "/";
+  return convertFileSrc(vaultRoot + sep + rel.split("/").join(sep));
+}
+
+export function parentOf(path: string): string {
+  const i = path.lastIndexOf("/");
+  return i < 0 ? "" : path.slice(0, i);
+}
+
+export function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let v = bytes / 1024;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  return `${v.toFixed(v < 10 ? 1 : 0)} ${units[i]}`;
+}
+
+export function formatDate(ms: number): string {
+  const d = new Date(ms);
+  const now = new Date();
+  const sameDay = d.toDateString() === now.toDateString();
+  if (sameDay) return d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+  return d.toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    year: d.getFullYear() === now.getFullYear() ? undefined : "numeric",
+  });
+}
+
+export function errText(err: unknown): string {
+  return typeof err === "string" ? err : err instanceof Error ? err.message : JSON.stringify(err);
+}
+
+// Open editors register their "save now" function so renames/moves/deletes can flush unsaved
+// changes first (otherwise a late autosave could recreate the file at its old path).
+const flushers = new Set<() => Promise<void>>();
+export function registerFlush(fn: () => Promise<void>): () => void {
+  flushers.add(fn);
+  return () => void flushers.delete(fn);
+}
+export async function flushAll(): Promise<void> {
+  await Promise.all([...flushers].map((f) => f().catch(() => {})));
+}
+
+export interface UpdateStatus {
+  version: string;
+  project_dir: string;
+  project_found: boolean;
+  changes_pending: boolean;
+  phase: "idle" | "building" | "ready" | "failed";
+  installer: string | null;
+  log: string[];
+  started_ms: number;
+  android_ready: boolean;
+  phone_apk: string | null;
+}
+
+export const updates = {
+  status: () => invoke<UpdateStatus>("update_status"),
+  start: (android: boolean) => invoke<void>("start_update", { android }),
+  revealPhoneApk: () => invoke<void>("reveal_phone_apk"),
+  install: () => invoke<void>("install_update"),
+};
+
+/**
+ * Saves a picked/captured file (phone gallery, camera, file picker) into `folder`.
+ * Sent in 8 MB pieces so large videos don't need to fit in one message.
+ */
+export async function importBlob(folder: string, file: File): Promise<string> {
+  const CHUNK = 8 * 1024 * 1024;
+  let path = "";
+  for (let off = 0; off < Math.max(file.size, 1); off += CHUNK) {
+    const bytes = new Uint8Array(await file.slice(off, off + CHUNK).arrayBuffer());
+    const headers: Record<string, string> = path
+      ? { "x-append-to": encodeURIComponent(path) }
+      : { "x-folder": encodeURIComponent(folder), "x-name": encodeURIComponent(file.name || "file") };
+    path = await invoke<string>("import_bytes", bytes, { headers });
+  }
+  return path;
+}
+
+export const trash = {
+  info: () => invoke<{ count: number; bytes: number }>("trash_info"),
+  empty: () => invoke<void>("empty_trash"),
+};
+
+export const phone = {
+  quit: () => invoke<void>("quit_app"),
+};
+

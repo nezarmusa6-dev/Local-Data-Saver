@@ -1,0 +1,4 @@
+# Build output lives outside the project (and outside OneDrive) so ~7 GB of build cache isn't synced.
+# The updater and scripts/release.mjs read this line to find the build output.
+[build]
+target-dir = "D:/VaultBuild/target"
