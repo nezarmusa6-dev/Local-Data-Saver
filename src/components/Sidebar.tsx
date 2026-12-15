@@ -33,6 +33,7 @@ interface Props {
   onDragStart: (target: DragTarget, e: ReactPointerEvent) => void;
   onUpdates: () => void;
   onTrash: () => void;
+  onHotkey: () => void;
   updateBadge: boolean;
 }
 
@@ -257,6 +258,11 @@ export function Sidebar(props: Props) {
 
       <div className="sidebar-foot">
         <span className="dot" /> Local only
+        {!IS_MOBILE && (
+          <button className="update-btn" onClick={props.onHotkey} title="Keyboard shortcut that opens Vault">
+            <Icon name="keyboard" size={14} />
+          </button>
+        )}
         <button className="update-btn" onClick={props.onTrash} title="Deleted items">
           <Icon name="trash" size={14} /> Trash
         </button>

@@ -34,6 +34,8 @@ const paths: Record<string, string> = {
   code: "M8 8l-4 4 4 4M16 8l4 4-4 4M14 5l-4 14",
   hr: "M3 12h18M7 7h10M7 17h10",
   table: "M3 5h18v14H3zM3 10h18M3 15h18M9 5v14M15 5v14",
+  paperclip: "M21 11.5l-8.6 8.6a5 5 0 0 1-7.1-7.1l8.6-8.6a3.3 3.3 0 0 1 4.7 4.7l-8.6 8.6a1.7 1.7 0 0 1-2.4-2.4l7.9-7.9",
+  keyboard: "M3 6h18a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1zM6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10",
   image: "M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM3 16l5-5 4 4 3-3 6 6M15.5 9.5h.01",
   section: "M5 6l3 3 3-3M13 7h7M5 14h15M5 18h15",
   alignLeft: "M4 6h16M4 10h10M4 14h16M4 18h10",

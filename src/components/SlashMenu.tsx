@@ -9,6 +9,7 @@ import { Icon } from "../icons";
 export interface SlashActions {
   image: () => void;
   draw: () => void;
+  file: () => void;
 }
 
 interface Cmd {
@@ -33,6 +34,7 @@ const commands = (actions: () => SlashActions): Cmd[] => [
   { title: "Divider", hint: "Separate sections", icon: "hr", keys: "line separator hr rule", run: (e, r) => e.chain().focus().deleteRange(r).setHorizontalRule().run() },
   { title: "Table", hint: "3 × 3 grid", icon: "table", keys: "grid rows columns", run: (e, r) => e.chain().focus().deleteRange(r).insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run() },
   { title: "Picture", hint: "Insert an image", icon: "image", keys: "image photo picture", run: (e, r) => { e.chain().focus().deleteRange(r).run(); actions().image(); } },
+  { title: "File", hint: "Put a file inside the note", icon: "paperclip", keys: "file attach attachment upload document pdf", run: (e, r) => { e.chain().focus().deleteRange(r).run(); actions().file(); } },
   { title: "Drawing", hint: "Sketch with pen & highlighter", icon: "pen", keys: "draw sketch pen highlighter canvas", run: (e, r) => { e.chain().focus().deleteRange(r).run(); actions().draw(); } },
 ];
 

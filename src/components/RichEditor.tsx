@@ -10,7 +10,10 @@ import { TableKit } from "@tiptap/extension-table";
 import { Details, DetailsContent, DetailsSummary } from "@tiptap/extension-details";
 import { CharacterCount, Placeholder } from "@tiptap/extensions";
 import Image from "@tiptap/extension-image";
-import { api, registerFlush } from "../api";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { api, attachBlob, errText, registerDropTarget, registerFlush, type Attachment } from "../api";
+import { IS_MOBILE } from "../platform";
+import { attachmentNodes, FileAttachment } from "./FileAttachment";
 import { createSlashCommand, type SlashActions } from "./SlashMenu";
 import { Icon } from "../icons";
 
@@ -137,7 +140,17 @@ function Swatches({
   );
 }
 
-function Toolbar({ editor, onDraw, onImage }: { editor: Editor; onDraw: (edit: boolean) => void; onImage: () => void }) {
+function Toolbar({
+  editor,
+  onDraw,
+  onImage,
+  onFile,
+}: {
+  editor: Editor;
+  onDraw: (edit: boolean) => void;
+  onImage: () => void;
+  onFile: () => void;
+}) {
   const c = () => editor.chain().focus();
   const ts = editor.getAttributes("textStyle");
   const block = editor.isActive("heading", { level: 1 })
@@ -283,6 +296,9 @@ function Toolbar({ editor, onDraw, onImage }: { editor: Editor; onDraw: (edit: b
       <Btn title="Insert picture" onClick={onImage}>
         <Icon name="image" size={16} />
       </Btn>
+      <Btn title="Attach a file (or drop files onto the note)" onClick={onFile}>
+        <Icon name="paperclip" size={16} />
+      </Btn>
       <Btn title={drawingSelected ? "Edit drawing" : "Draw"} on={drawingSelected} onClick={() => onDraw(drawingSelected)}>
         <Icon name="pen" size={16} />
         <span className="tb-label">{drawingSelected ? "Edit drawing" : "Draw"}</span>
@@ -324,12 +340,15 @@ function EditorInner({
   const timer = useRef<number | undefined>(undefined);
   const dirty = useRef(false);
   const fileInput = useRef<HTMLInputElement>(null);
+  const attachInput = useRef<HTMLInputElement>(null);
+  const [attachMsg, setAttachMsg] = useState<{ text: string; error?: boolean } | null>(null);
   const onSavedRef = useRef(onSaved);
   onSavedRef.current = onSaved;
-  const slashActions = useRef<SlashActions>({ image: () => {}, draw: () => {} });
+  const slashActions = useRef<SlashActions>({ image: () => {}, draw: () => {}, file: () => {} });
   slashActions.current = {
     image: () => fileInput.current?.click(),
     draw: () => setDraw({ scene: null, pos: null }),
+    file: () => pickFilesRef.current(),
   };
   const [slash] = useState(() => createSlashCommand(() => slashActions.current));
 
@@ -347,6 +366,7 @@ function EditorInner({
       DetailsSummary,
       DetailsContent,
       DrawingImage.configure({ allowBase64: true }),
+      FileAttachment,
       Placeholder.configure({
         includeChildren: true,
         placeholder: ({ node }) =>
@@ -370,6 +390,13 @@ function EditorInner({
         return false;
       },
       handleClick: (_view, _pos, event) => {
+        const file = (event.target as HTMLElement).closest<HTMLElement>("[data-file]");
+        if (file) {
+          const path = file.getAttribute("data-file") ?? "";
+          const go = event.ctrlKey || event.metaKey ? api.revealItem(path) : api.openItem(path);
+          go.catch((err) => setAttachMsg({ text: `Can't open ${file.getAttribute("data-name")}: ${errText(err)}`, error: true }));
+          return true;
+        }
         const a = (event.target as HTMLElement).closest("a");
         if (a && (event.ctrlKey || event.metaKey)) {
           api.openUrl(a.getAttribute("href") ?? "").catch(() => {});
@@ -402,6 +429,30 @@ function EditorInner({
   };
   const saveRef = useRef(save);
   saveRef.current = save;
+
+  /** Copies files into the vault, then puts them at the cursor as file cards. */
+  const attach = async (count: number, copy: () => Promise<Attachment[]>) => {
+    if (!editor || !count) return;
+    setAttachMsg({ text: `Adding ${count} file${count === 1 ? "" : "s"}…` });
+    try {
+      const files = await copy();
+      editor.chain().focus().insertContent(attachmentNodes(files)).run();
+      setAttachMsg(null);
+    } catch (err) {
+      setAttachMsg({ text: errText(err), error: true });
+    }
+  };
+  const attachRef = useRef(attach);
+  attachRef.current = attach;
+  const pickFiles = async () => {
+    if (IS_MOBILE) return attachInput.current?.click();
+    const picked = await openDialog({ multiple: true, title: "Put files inside this note" });
+    const paths = picked === null ? [] : Array.isArray(picked) ? picked : [picked];
+    await attach(paths.length, () => api.attachFiles(paths));
+  };
+  const pickFilesRef = useRef(pickFiles);
+  pickFilesRef.current = pickFiles;
+  useEffect(() => registerDropTarget((paths) => void attachRef.current(paths.length, () => api.attachFiles(paths))), []);
   useEffect(() => {
     const unregister = registerFlush(() => saveRef.current());
     return () => {
@@ -419,6 +470,7 @@ function EditorInner({
       <Toolbar
         editor={editor}
         onImage={() => fileInput.current?.click()}
+        onFile={() => void pickFiles()}
         onDraw={(edit) => {
           if (edit) {
             const pos = editor.state.selection.from;
@@ -517,8 +569,13 @@ function EditorInner({
       </BubbleMenu>
       <div className="editor-status">
         <span>
-          {words} words · type / for blocks · select text to format · double-click a drawing to edit it
+          {words} words · type / for blocks · select text to format · drop files to attach them
         </span>
+        {attachMsg && (
+          <span className={`attach-msg ${attachMsg.error ? "error" : ""}`} onClick={() => setAttachMsg(null)}>
+            {attachMsg.text}
+          </span>
+        )}
         <span className={`save-state ${status}`}>
           {status === "saved" ? "Saved" : status === "saving" ? "Saving…" : status === "error" ? "Save failed" : "Editing"}
         </span>
@@ -536,6 +593,22 @@ function EditorInner({
           const r = new FileReader();
           r.onload = () => editor.chain().focus().setImage({ src: r.result as string, alt: file.name }).run();
           r.readAsDataURL(file);
+        }}
+      />
+
+      <input
+        ref={attachInput}
+        type="file"
+        multiple
+        hidden
+        onChange={(e) => {
+          const files = Array.from(e.target.files ?? []);
+          e.target.value = "";
+          void attach(files.length, async () => {
+            const out: Attachment[] = [];
+            for (const f of files) out.push(await attachBlob(f));
+            return out;
+          });
         }}
       />
 

@@ -10,11 +10,12 @@ import { api, errText, flushAll, parentOf, type FolderNode, type Item, type Kind
 import { Icon } from "./icons";
 import { LIBRARY, Sidebar, type View } from "./components/Sidebar";
 import { NotePage } from "./components/NotePage";
+import { HotkeyPanel } from "./components/HotkeyPanel";
 import { TodoPage } from "./components/TodoPage";
 import { FolderGlyph, KindBadge } from "./components/TypeIcon";
 import { useDragMove, type Place } from "./useDragMove";
 import { UpdatePanel } from "./components/UpdatePanel";
-import { updates, importBlob, phone, trash, formatSize } from "./api";
+import { updates, importBlob, phone, trash, formatSize, getDropTarget } from "./api";
 import { ItemCard } from "./components/ItemCard";
 import { Viewer } from "./components/Viewer";
 import { ConfirmModal, FormModal, MoveModal, type Field } from "./components/Modals";
@@ -46,6 +47,7 @@ type ModalState =
   | { type: "move"; target: Target }
   | { type: "vault" }
   | { type: "update" }
+  | { type: "hotkey" }
   | null;
 
 const FILTERS: { key: Kind | "all"; label: string }[] = [
@@ -274,7 +276,9 @@ export default function App() {
       else if (p.type === "leave") setDragging(false);
       else if (p.type === "drop") {
         setDragging(false);
-        importPaths(p.paths);
+        const intoNote = getDropTarget();
+        if (intoNote) intoNote(p.paths);
+        else importPaths(p.paths);
       }
     });
     return () => {
@@ -686,6 +690,7 @@ export default function App() {
         onChangeVault={() => setModal({ type: "vault" })}
         onUpdates={() => setModal({ type: "update" })}
         onTrash={openTrash}
+        onHotkey={() => setModal({ type: "hotkey" })}
         updateBadge={updateBadge}
       />
 
@@ -950,7 +955,11 @@ export default function App() {
         <div className="drop-overlay">
           <div>
             <Icon name="upload" size={42} />
-            <p>Drop files or whole folders to add them to “{folderName}”</p>
+            <p>
+              {page?.suffix.toLowerCase() === ".note.html"
+                ? `Drop files to put them inside “${page.title}”`
+                : `Drop files or whole folders to add them to “${folderName}”`}
+            </p>
           </div>
         </div>
       )}
@@ -1021,6 +1030,7 @@ export default function App() {
       )}
       {modal?.type === "update" &&
         (IS_MOBILE ? <PhoneUpdatePanel onClose={() => setModal(null)} /> : <UpdatePanel onClose={() => setModal(null)} />)}
+      {modal?.type === "hotkey" && <HotkeyPanel onClose={() => setModal(null)} onSaved={(m) => notify(m)} />}
       {modal?.type === "vault" && (
         <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && setModal(null)}>
           <VaultSetup

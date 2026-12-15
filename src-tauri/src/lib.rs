@@ -1,6 +1,8 @@
 //! Vault backend: every folder in the app is a real folder on disk, every item a real file.
 //! Paths crossing the bridge are vault-relative and use '/' separators.
 
+#[cfg(desktop)]
+mod hotkey;
 mod locks;
 mod order;
 mod updater;
@@ -42,6 +44,9 @@ struct AppState {
 #[derive(Serialize, Deserialize, Default)]
 struct Config {
     vault_path: Option<String>,
+    /// Keys that bring Vault to the front. Missing = default, empty = turned off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hotkey: Option<String>,
 }
 
 // ---------- config ----------
@@ -467,6 +472,7 @@ fn set_vault(app: AppHandle, state: State<AppState>, path: String) -> Res<String
         &app,
         &Config {
             vault_path: Some(p.to_string_lossy().to_string()),
+            ..load_config(&app)
         },
     )?;
     Ok(p.to_string_lossy().to_string())
@@ -829,12 +835,99 @@ fn import_bytes(state: State<AppState>, request: tauri::ipc::Request) -> Res<Str
         f.write_all(bytes).map_err(e)?;
         return Ok(existing);
     }
-    let folder = header("x-folder").unwrap_or_default();
     let name = header("x-name").unwrap_or_else(|| "file".into());
     let (title, suffix) = split_name(&name, false);
-    let p = unique_path(&resolve(&root, &folder)?, &sanitize(&title), &suffix.to_lowercase());
+    // Files put inside a note live in the hidden attachments area, not in the folder view.
+    let dir = if header("x-attach").is_some() {
+        new_attachment_dir(&root)?
+    } else {
+        resolve(&root, &header("x-folder").unwrap_or_default())?
+    };
+    let p = unique_path(&dir, &sanitize(&title), &suffix.to_lowercase());
     fs::write(&p, bytes).map_err(e)?;
     Ok(to_rel(&root, &p))
+}
+
+// ---------- note attachments ----------
+
+/// A fresh `.vault/attachments/<time>` folder. Attachments are addressed by vault path, so they
+/// keep working when the note that shows them is renamed or moved.
+fn new_attachment_dir(root: &Path) -> Res<PathBuf> {
+    let base = root.join(SYSTEM_DIR).join("attachments");
+    fs::create_dir_all(&base).map_err(e)?;
+    let dir = unique_path(&base, &now_ms().to_string(), "");
+    fs::create_dir_all(&dir).map_err(e)?;
+    Ok(dir)
+}
+
+#[derive(Serialize)]
+struct Attachment {
+    path: String,
+    name: String,
+    size: u64,
+}
+
+/// Copies files (dropped from Explorer) into the attachments area for a note.
+#[tauri::command]
+async fn attach_files(state: State<'_, AppState>, paths: Vec<String>) -> Res<Vec<Attachment>> {
+    let root = vault(&state)?;
+    tauri::async_runtime::spawn_blocking(move || attach_blocking(&root, &paths))
+        .await
+        .map_err(e)?
+}
+
+fn attach_blocking(root: &Path, paths: &[String]) -> Res<Vec<Attachment>> {
+    let dir = new_attachment_dir(root)?;
+    let mut out = vec![];
+    for raw in paths {
+        let src = PathBuf::from(raw);
+        if !src.is_file() {
+            continue; // folders can't go inside a note
+        }
+        let name = src.file_name().ok_or("Bad path")?.to_string_lossy().to_string();
+        let (title, suffix) = split_name(&name, false);
+        let dest = unique_path(&dir, &sanitize(&title), &suffix);
+        let size = fs::copy(&src, &dest).map_err(|err| format!("{name}: {err}"))?;
+        out.push(Attachment { path: to_rel(root, &dest), name, size });
+    }
+    if out.is_empty() {
+        let _ = fs::remove_dir(&dir);
+        return Err("Only files (not folders) can be put inside a note".into());
+    }
+    Ok(out)
+}
+
+// ---------- open-Vault shortcut ----------
+
+#[tauri::command]
+fn get_hotkey(app: AppHandle) -> String {
+    #[cfg(desktop)]
+    return load_config(&app).hotkey.unwrap_or_else(|| hotkey::DEFAULT_HOTKEY.into());
+    #[cfg(mobile)]
+    {
+        let _ = app;
+        String::new()
+    }
+}
+
+#[tauri::command]
+fn set_hotkey(app: AppHandle, hotkey: String) -> Res<()> {
+    #[cfg(desktop)]
+    {
+        let old = get_hotkey(app.clone());
+        if let Err(err) = hotkey::register(&app, &hotkey) {
+            let _ = hotkey::register(&app, &old);
+            return Err(err);
+        }
+        save_config(&app, &Config { hotkey: Some(hotkey.clone()), ..load_config(&app) })?;
+        hotkey::apply_to_start_menu(hotkey);
+        Ok(())
+    }
+    #[cfg(mobile)]
+    {
+        let _ = (app, hotkey);
+        Err("Not available on the phone".into())
+    }
 }
 
 #[tauri::command]
@@ -1063,6 +1156,21 @@ mod tests {
     }
 
     #[test]
+    fn attachments_are_copied_into_hidden_area() {
+        let root = std::env::temp_dir().join(format!("vault-attach-test-{}", now_ms()));
+        fs::create_dir_all(&root).unwrap();
+        let src = root.join("Report.pdf");
+        fs::write(&src, b"hello").unwrap();
+        let out = attach_blocking(&root, &[src.to_string_lossy().to_string(), root.to_string_lossy().to_string()]).unwrap();
+        assert_eq!(out.len(), 1); // the folder was skipped
+        assert!(out[0].path.starts_with(".vault/attachments/") && out[0].path.ends_with("/Report.pdf"));
+        assert_eq!((out[0].name.as_str(), out[0].size), ("Report.pdf", 5));
+        assert_eq!(fs::read(resolve(&root, &out[0].path).unwrap()).unwrap(), b"hello");
+        assert!(attach_blocking(&root, &[root.to_string_lossy().to_string()]).is_err());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn sanitize_names() {
         assert_eq!(sanitize("a/b:c?"), "a b c");
         assert_eq!(sanitize("  ...  "), "Untitled");
@@ -1080,7 +1188,13 @@ mod tests {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // Must come first: a second launch (e.g. the shortcut while Vault is open) just focuses this window.
+    #[cfg(desktop)]
+    let builder = builder
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| hotkey::show_main(app)))
+        .plugin(hotkey::plugin());
+    builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState::default())
@@ -1104,12 +1218,21 @@ pub fn run() {
                             let _ = activate_vault(&handle, &state, p.clone());
                             let _ = save_config(
                                 &handle,
-                                &Config { vault_path: Some(p.to_string_lossy().to_string()) },
+                                &Config { vault_path: Some(p.to_string_lossy().to_string()), ..load_config(&handle) },
                             );
                         }
                     }
                 }
                 _ => {}
+            }
+            #[cfg(desktop)]
+            {
+                let keys = get_hotkey(handle.clone());
+                // Another program may already own the keys; the Start-menu shortcut still works then.
+                let _ = hotkey::register(&handle, &keys);
+                if !cfg!(debug_assertions) {
+                    hotkey::apply_to_start_menu(keys);
+                }
             }
             Ok(())
         })
@@ -1148,6 +1271,9 @@ pub fn run() {
             empty_trash,
             quit_app,
             app_platform,
+            attach_files,
+            get_hotkey,
+            set_hotkey,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

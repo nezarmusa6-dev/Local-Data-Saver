@@ -18,6 +18,10 @@ Nothing is uploaded anywhere: the vault is a plain folder on disk (default `C:\U
 - **Ctrl V** anywhere: a URL becomes a saved link, other text becomes a message.
 - **Ctrl K** to search. Filters: `type:photo`, `type:link`, `type:note`, `type:message`, `type:video`, `type:doc`.
 - Right-click any card or folder for rename / move / delete / show in Explorer.
+- **Ctrl Alt V** anywhere in Windows opens Vault (also starts it when closed, via the Start-menu shortcut).
+  Change or turn it off with the keyboard button at the bottom of the sidebar.
+- Files inside notes: the paperclip button, `/file`, or drop files onto an open note. They're copied to
+  `.vault/attachments/` and shown as cards; click to open, Ctrl+click to show in Explorer.
 
 ## Phone app (Android)
 

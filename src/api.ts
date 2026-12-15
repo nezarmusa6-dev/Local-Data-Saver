@@ -26,6 +26,13 @@ export interface FolderNode {
   children: FolderNode[];
 }
 
+/** A file put inside a note; `path` is vault-relative (under .vault/attachments). */
+export interface Attachment {
+  path: string;
+  name: string;
+  size: number;
+}
+
 export const api = {
   getVault: () => invoke<string | null>("get_vault"),
   defaultVaultPath: () => invoke<string>("default_vault_path"),
@@ -53,6 +60,9 @@ export const api = {
   openItem: (path: string) => invoke<void>("open_item", { path }),
   revealItem: (path: string) => invoke<void>("reveal_item", { path }),
   openUrl: (url: string) => invoke<void>("open_url", { url }),
+  attachFiles: (paths: string[]) => invoke<Attachment[]>("attach_files", { paths }),
+  getHotkey: () => invoke<string>("get_hotkey"),
+  setHotkey: (hotkey: string) => invoke<void>("set_hotkey", { hotkey }),
   search: (query: string, folder?: string) => invoke<Item[]>("search", { query, folder: folder ?? null }),
 };
 
@@ -130,17 +140,36 @@ export const updates = {
  * Saves a picked/captured file (phone gallery, camera, file picker) into `folder`.
  * Sent in 8 MB pieces so large videos don't need to fit in one message.
  */
-export async function importBlob(folder: string, file: File): Promise<string> {
+export async function importBlob(folder: string | null, file: File): Promise<string> {
   const CHUNK = 8 * 1024 * 1024;
   let path = "";
   for (let off = 0; off < Math.max(file.size, 1); off += CHUNK) {
     const bytes = new Uint8Array(await file.slice(off, off + CHUNK).arrayBuffer());
+    const where: Record<string, string> = folder === null ? { "x-attach": "1" } : { "x-folder": encodeURIComponent(folder) };
     const headers: Record<string, string> = path
       ? { "x-append-to": encodeURIComponent(path) }
-      : { "x-folder": encodeURIComponent(folder), "x-name": encodeURIComponent(file.name || "file") };
+      : { ...where, "x-name": encodeURIComponent(file.name || "file") };
     path = await invoke<string>("import_bytes", bytes, { headers });
   }
   return path;
+}
+
+/** Saves a picked file as a note attachment (folder `null` = the hidden attachments area). */
+export async function attachBlob(file: File): Promise<Attachment> {
+  return { path: await importBlob(null, file), name: file.name || "file", size: file.size };
+}
+
+// While a note is open it takes files dropped on the window (they go inside the note
+// instead of into the folder).
+let dropTarget: ((paths: string[]) => void) | null = null;
+export function registerDropTarget(fn: (paths: string[]) => void): () => void {
+  dropTarget = fn;
+  return () => {
+    if (dropTarget === fn) dropTarget = null;
+  };
+}
+export function getDropTarget() {
+  return dropTarget;
 }
 
 export const trash = {
