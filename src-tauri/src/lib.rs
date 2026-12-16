@@ -2,9 +2,23 @@
 //! Paths crossing the bridge are vault-relative and use '/' separators.
 
 #[cfg(desktop)]
+mod background;
+#[cfg(desktop)]
+mod backup;
+mod history;
+mod icons;
+#[cfg(desktop)]
+mod reminders;
+#[cfg(windows)]
+mod textindex;
+#[cfg(windows)]
+mod clipboard;
+#[cfg(desktop)]
 mod hotkey;
 mod locks;
 mod order;
+#[cfg(desktop)]
+mod overlay;
 mod updater;
 
 use locks::Locks;
@@ -39,6 +53,8 @@ struct AppState {
     vault: Mutex<Option<PathBuf>>,
     locks: Mutex<Locks>,
     order: Mutex<Order>,
+    #[cfg(windows)]
+    text: textindex::TextIndex,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -47,6 +63,14 @@ struct Config {
     /// Keys that bring Vault to the front. Missing = default, empty = turned off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hotkey: Option<String>,
+    /// Keys for the draw-on-screen overlay and for snipping. Missing = default, empty = off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    draw_hotkey: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    snip_hotkey: Option<String>,
+    /// Stay in the tray when closed and start with Windows. Missing = on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    background: Option<bool>,
 }
 
 // ---------- config ----------
@@ -76,6 +100,8 @@ fn activate_vault(app: &AppHandle, state: &AppState, path: PathBuf) -> Res<()> {
         .map_err(e)?;
     *state.locks.lock().unwrap() = Locks::load(&path, SYSTEM_DIR);
     *state.order.lock().unwrap() = Order::load(&path, SYSTEM_DIR);
+    #[cfg(windows)]
+    state.text.open(&path, SYSTEM_DIR);
     *state.vault.lock().unwrap() = Some(path);
     Ok(())
 }
@@ -102,6 +128,14 @@ fn follow_order(state: &State<AppState>, root: &Path, old: &str, new: &str) -> R
         order.save(root, SYSTEM_DIR)?;
     }
     Ok(())
+}
+
+/// After a rename/move, carry note history and reminders over to the new path.
+fn follow_extras(root: &Path, old: &str, new: &str) {
+    history::follow(root, SYSTEM_DIR, old, new);
+    icons::follow(root, SYSTEM_DIR, old, new);
+    #[cfg(desktop)]
+    let _ = reminders::follow(root, SYSTEM_DIR, old, new);
 }
 
 /// After a rename/move, carry locks over to the new path.
@@ -595,6 +629,7 @@ fn rename_entry(state: State<AppState>, path: String, new_title: String) -> Res<
     let new_path = to_rel(&root, &dest);
     follow_locks(&state, &root, &path, &new_path)?;
     follow_order(&state, &root, &path, &new_path)?;
+    follow_extras(&root, &path, &new_path);
     Ok(new_path)
 }
 
@@ -632,6 +667,7 @@ fn move_entry(state: State<AppState>, path: String, dest_folder: String) -> Res<
     let new_path = to_rel(&root, &dest);
     follow_locks(&state, &root, &path, &new_path)?;
     follow_order(&state, &root, &path, &new_path)?;
+    follow_extras(&root, &path, &new_path);
     Ok(new_path)
 }
 
@@ -670,7 +706,39 @@ fn read_text(state: State<AppState>, path: String) -> Res<String> {
 #[tauri::command]
 fn write_text(state: State<AppState>, path: String, content: String) -> Res<()> {
     let root = vault(&state)?;
-    fs::write(resolve(&root, &path)?, content).map_err(e)
+    let p = resolve(&root, &path)?;
+    if path.to_lowercase().ends_with(RICH_NOTE_SUFFIX) {
+        if let Ok(old) = fs::read_to_string(&p) {
+            if old != content {
+                // History is a safety net: a failure there must never block saving the note.
+                let _ = history::keep(&root, SYSTEM_DIR, &path, &old, now_ms() as u64, false);
+            }
+        }
+    }
+    fs::write(p, content).map_err(e)
+}
+
+// ---------- note history ----------
+
+#[tauri::command]
+fn note_versions(state: State<AppState>, path: String) -> Res<Vec<history::Version>> {
+    Ok(history::list(&vault(&state)?, SYSTEM_DIR, &path))
+}
+
+#[tauri::command]
+fn read_version(state: State<AppState>, path: String, id: u64) -> Res<String> {
+    history::read(&vault(&state)?, SYSTEM_DIR, &path, id)
+}
+
+/// Puts an earlier version back. The current text is kept as a version first, so this can be undone.
+#[tauri::command]
+fn restore_version(state: State<AppState>, path: String, id: u64) -> Res<()> {
+    let root = vault(&state)?;
+    let p = resolve(&root, &path)?;
+    let old = history::read(&root, SYSTEM_DIR, &path, id)?;
+    let current = fs::read_to_string(&p).map_err(e)?;
+    history::keep(&root, SYSTEM_DIR, &path, &current, now_ms() as u64, true)?;
+    fs::write(p, old).map_err(e)
 }
 
 fn url_file_body(url: &str) -> String {
@@ -762,9 +830,12 @@ struct ImportResult {
 #[tauri::command]
 async fn import_files(state: State<'_, AppState>, folder: String, paths: Vec<String>) -> Res<ImportResult> {
     let root = vault(&state)?;
-    tauri::async_runtime::spawn_blocking(move || import_blocking(root, folder, paths))
+    let out = tauri::async_runtime::spawn_blocking(move || import_blocking(root, folder, paths))
         .await
-        .map_err(e)?
+        .map_err(e)?;
+    #[cfg(windows)]
+    state.text.kick();
+    out
 }
 
 fn import_blocking(root: PathBuf, folder: String, paths: Vec<String>) -> Res<ImportResult> {
@@ -912,20 +983,291 @@ fn get_hotkey(app: AppHandle) -> String {
 
 #[tauri::command]
 fn set_hotkey(app: AppHandle, hotkey: String) -> Res<()> {
+    set_action_hotkey(app, "open".into(), hotkey)
+}
+
+#[cfg(desktop)]
+fn hotkeys(app: &AppHandle) -> hotkey::Keys {
+    let cfg = load_config(app);
+    hotkey::Keys {
+        open: cfg.hotkey.unwrap_or_else(|| hotkey::DEFAULT_HOTKEY.into()),
+        draw: cfg.draw_hotkey.unwrap_or_else(|| hotkey::DEFAULT_DRAW.into()),
+        snip: cfg.snip_hotkey.unwrap_or_else(|| hotkey::DEFAULT_SNIP.into()),
+    }
+}
+
+/// Every shortcut: { open, draw, snip } ("" = off).
+#[tauri::command]
+fn get_hotkeys(app: AppHandle) -> Res<serde_json::Value> {
+    #[cfg(desktop)]
+    return serde_json::to_value(hotkeys(&app)).map_err(e);
+    #[cfg(mobile)]
+    {
+        let _ = app;
+        Ok(serde_json::json!({ "open": "", "draw": "", "snip": "" }))
+    }
+}
+
+/// Changes one shortcut ("open", "draw" or "snip"). An empty string turns it off.
+#[tauri::command]
+fn set_action_hotkey(app: AppHandle, action: String, hotkey: String) -> Res<()> {
     #[cfg(desktop)]
     {
-        let old = get_hotkey(app.clone());
-        if let Err(err) = hotkey::register(&app, &hotkey) {
-            let _ = hotkey::register(&app, &old);
+        let which = hotkey::Action::parse(&action).ok_or("Unknown shortcut")?;
+        let old = hotkeys(&app);
+        let mut new = old.clone();
+        *new.get_mut(which) = hotkey.clone();
+        if let Err(err) = hotkey::register_all(&app, &new) {
+            let _ = hotkey::register_all(&app, &old);
             return Err(err);
         }
-        save_config(&app, &Config { hotkey: Some(hotkey.clone()), ..load_config(&app) })?;
-        hotkey::apply_to_start_menu(hotkey);
+        let mut cfg = load_config(&app);
+        match which {
+            hotkey::Action::Open => cfg.hotkey = Some(hotkey.clone()),
+            hotkey::Action::Draw => cfg.draw_hotkey = Some(hotkey.clone()),
+            hotkey::Action::Snip => cfg.snip_hotkey = Some(hotkey.clone()),
+        }
+        save_config(&app, &cfg)?;
+        if which == hotkey::Action::Open {
+            hotkey::apply_to_start_menu(hotkey);
+        }
         Ok(())
     }
     #[cfg(mobile)]
     {
-        let _ = (app, hotkey);
+        let _ = (app, action, hotkey);
+        Err("Not available on the phone".into())
+    }
+}
+
+// ---------- screen overlays (draw / snip) ----------
+
+/// The screen picture the snip window shows (see overlay.rs).
+#[tauri::command]
+fn overlay_shot() -> Res<tauri::ipc::Response> {
+    #[cfg(desktop)]
+    return overlay::shot_bytes().map(tauri::ipc::Response::new);
+    #[cfg(mobile)]
+    Err("Not available on the phone".into())
+}
+
+#[tauri::command]
+fn close_overlay(window: tauri::WebviewWindow) {
+    #[cfg(desktop)]
+    overlay::close(&window);
+    #[cfg(mobile)]
+    let _ = window;
+}
+
+/// Draw overlay: Use-screen mode on (with the toolbar's place, in page pixels: left, top, right,
+/// bottom) or off (`None`).
+#[tauri::command]
+fn overlay_pass_through(window: tauri::WebviewWindow, bar: Option<(f64, f64, f64, f64)>) {
+    #[cfg(desktop)]
+    overlay::set_pass_through(&window, bar);
+    #[cfg(mobile)]
+    let _ = (window, bar);
+}
+
+/// Folder at the top of the vault that finished snips are saved into.
+const SNIP_FOLDER: &str = "Snips";
+
+/// Saves a finished snip (PNG bytes; `x-name` header = its name) into the Snips folder and tells
+/// the main window. Returns its vault path.
+#[tauri::command]
+fn save_snip(app: AppHandle, state: State<AppState>, request: tauri::ipc::Request) -> Res<String> {
+    use tauri::Emitter;
+    let root = vault(&state)?;
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("Expected the picture".into());
+    };
+    let name = request
+        .headers()
+        .get("x-name")
+        .and_then(|v| v.to_str().ok())
+        .map(percent_decode)
+        .unwrap_or_else(|| "Snip".into());
+    let dir = root.join(SNIP_FOLDER);
+    fs::create_dir_all(&dir).map_err(e)?;
+    let p = unique_path(&dir, &sanitize(&name), ".png");
+    fs::write(&p, bytes).map_err(e)?;
+    let rel = to_rel(&root, &p);
+    let _ = app.emit_to("main", "snip-saved", rel.clone());
+    Ok(rel)
+}
+
+/// Copies a note with its pictures and attached files (see clipboard.rs). Returns how many files.
+#[cfg(windows)]
+#[tauri::command]
+async fn copy_note(
+    state: State<'_, AppState>,
+    text: String,
+    html: String,
+    files: Vec<String>,
+    images: Vec<clipboard::CopyImage>,
+) -> Res<usize> {
+    let root = vault(&state)?;
+    let files = files.iter().map(|f| resolve(&root, f)).collect::<Res<Vec<_>>>()?;
+    tauri::async_runtime::spawn_blocking(move || clipboard::copy_everything(&text, &html, &files, &images))
+        .await
+        .map_err(e)?
+}
+
+#[cfg(not(windows))]
+#[tauri::command]
+async fn copy_note() -> Res<usize> {
+    Err("Copying files is only available on Windows".into())
+}
+
+// ---------- folder logos ----------
+
+#[tauri::command]
+fn get_folder_icons(state: State<AppState>) -> Res<std::collections::BTreeMap<String, String>> {
+    Ok(icons::load(&vault(&state)?, SYSTEM_DIR))
+}
+
+/// Sets a folder's logo (`emoji:…` or `img:<vault path>`), or removes it when `icon` is null.
+#[tauri::command]
+fn set_folder_icon(state: State<AppState>, path: String, icon: Option<String>) -> Res<()> {
+    let root = vault(&state)?;
+    if path.is_empty() || !resolve(&root, &path)?.is_dir() {
+        return Err("Only folders can have a logo".into());
+    }
+    icons::set(&root, SYSTEM_DIR, &path, icon)
+}
+
+// ---------- reminders ----------
+
+#[tauri::command]
+fn list_reminders(state: State<AppState>, path: Option<String>) -> Res<Vec<serde_json::Value>> {
+    #[cfg(desktop)]
+    {
+        let root = vault(&state)?;
+        let mut list = reminders::load(&root, SYSTEM_DIR);
+        if let Some(p) = path {
+            list.retain(|r| r.path == p);
+        }
+        list.sort_by_key(|r| r.at);
+        Ok(list.iter().filter_map(|r| serde_json::to_value(r).ok()).collect())
+    }
+    #[cfg(mobile)]
+    {
+        let _ = (state, path);
+        Ok(vec![])
+    }
+}
+
+#[tauri::command]
+fn add_reminder(state: State<AppState>, path: String, at: u64, message: String) -> Res<()> {
+    #[cfg(desktop)]
+    {
+        let root = vault(&state)?;
+        let p = resolve(&root, &path)?;
+        let name = p.file_name().ok_or("Bad path")?.to_string_lossy().to_string();
+        let _g = reminders::LOCK.lock().unwrap();
+        let mut list = reminders::load(&root, SYSTEM_DIR);
+        list.push(reminders::Reminder {
+            id: now_ms() as u64,
+            path,
+            title: split_name(&name, p.is_dir()).0,
+            at,
+            message: message.trim().to_string(),
+        });
+        reminders::save(&root, SYSTEM_DIR, &list)
+    }
+    #[cfg(mobile)]
+    {
+        let _ = (state, path, at, message);
+        Err("Reminders work on the PC only".into())
+    }
+}
+
+#[tauri::command]
+fn delete_reminder(state: State<AppState>, id: u64) -> Res<()> {
+    #[cfg(desktop)]
+    {
+        let root = vault(&state)?;
+        let _g = reminders::LOCK.lock().unwrap();
+        let mut list = reminders::load(&root, SYSTEM_DIR);
+        list.retain(|r| r.id != id);
+        reminders::save(&root, SYSTEM_DIR, &list)
+    }
+    #[cfg(mobile)]
+    {
+        let _ = (state, id);
+        Ok(())
+    }
+}
+
+// ---------- backups ----------
+
+#[cfg(desktop)]
+fn backup_target(state: &AppState) -> Option<(PathBuf, PathBuf)> {
+    let v = state.vault.lock().unwrap().clone()?;
+    let dir = backup::default_dir(&v);
+    Some((v, dir))
+}
+
+#[tauri::command]
+fn backup_info(state: State<AppState>) -> Res<serde_json::Value> {
+    #[cfg(desktop)]
+    {
+        let (_, dir) = backup_target(&state).ok_or("No vault selected")?;
+        serde_json::to_value(backup::info(&dir)).map_err(e)
+    }
+    #[cfg(mobile)]
+    {
+        let _ = state;
+        Err("Backups run on the PC".into())
+    }
+}
+
+/// Makes a backup now. Returns the new backup folder's name, or null if nothing changed.
+#[tauri::command]
+async fn backup_now(state: State<'_, AppState>) -> Res<Option<String>> {
+    #[cfg(desktop)]
+    {
+        let (v, dir) = backup_target(&state).ok_or("No vault selected")?;
+        tauri::async_runtime::spawn_blocking(move || backup::run(&v, &dir)).await.map_err(e)?
+    }
+    #[cfg(mobile)]
+    {
+        let _ = state;
+        Err("Backups run on the PC".into())
+    }
+}
+
+#[tauri::command]
+fn open_backup_folder(app: AppHandle, state: State<AppState>) -> Res<()> {
+    #[cfg(desktop)]
+    {
+        let (_, dir) = backup_target(&state).ok_or("No vault selected")?;
+        fs::create_dir_all(&dir).map_err(e)?;
+        app.opener().open_path(dir.to_string_lossy().to_string(), None::<&str>).map_err(e)
+    }
+    #[cfg(mobile)]
+    {
+        let _ = (app, state);
+        Err("Backups run on the PC".into())
+    }
+}
+
+#[tauri::command]
+fn get_background(app: AppHandle) -> bool {
+    cfg!(desktop) && load_config(&app).background.unwrap_or(true)
+}
+
+#[tauri::command]
+fn set_background(app: AppHandle, on: bool) -> Res<()> {
+    #[cfg(desktop)]
+    {
+        save_config(&app, &Config { background: Some(on), ..load_config(&app) })?;
+        background::set_enabled(&app, on);
+        Ok(())
+    }
+    #[cfg(mobile)]
+    {
+        let _ = (app, on);
         Err("Not available on the phone".into())
     }
 }
@@ -1046,14 +1388,46 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) {
 async fn search(state: State<'_, AppState>, query: String, folder: Option<String>) -> Res<Vec<Item>> {
     let root = vault(&state)?;
     let locks = state.locks.lock().unwrap().clone();
-    let mut items = tauri::async_runtime::spawn_blocking(move || search_blocking(root, query, folder))
+    #[cfg(windows)]
+    let index = Some(state.text.clone());
+    #[cfg(not(windows))]
+    let index: Option<()> = None;
+    let mut items = tauri::async_runtime::spawn_blocking(move || search_blocking(root, query, folder, index))
         .await
         .map_err(e)??;
     annotate_locks(&mut items, &locks);
     Ok(items)
 }
 
-fn search_blocking(root: PathBuf, query: String, folder: Option<String>) -> Res<Vec<Item>> {
+#[cfg(windows)]
+type IndexRef = Option<textindex::TextIndex>;
+#[cfg(not(windows))]
+type IndexRef = Option<()>;
+
+/// Text found inside a PDF, Office file or picture by the background reader.
+fn inner_text(index: &IndexRef, item: &Item) -> Option<String> {
+    #[cfg(windows)]
+    return index.as_ref().and_then(|i| i.text(&item.path, item.size, item.modified));
+    #[cfg(not(windows))]
+    {
+        let _ = (index, item);
+        None
+    }
+}
+
+/// How many files are still waiting to be read for search.
+#[tauri::command]
+fn search_status(state: State<AppState>) -> usize {
+    #[cfg(windows)]
+    return state.text.pending();
+    #[cfg(not(windows))]
+    {
+        let _ = state;
+        0
+    }
+}
+
+fn search_blocking(root: PathBuf, query: String, folder: Option<String>, index: IndexRef) -> Res<Vec<Item>> {
     let base = match folder.as_deref() {
         Some(f) if !f.is_empty() => resolve(&root, f)?,
         _ => root.clone(),
@@ -1089,6 +1463,7 @@ fn search_blocking(root: PathBuf, query: String, folder: Option<String>) -> Res<
         .filter_map(|p| make_item(&root, p))
         .filter(|(item, _)| kinds.is_empty() || kinds.iter().any(|k| k == &item.kind))
         .filter_map(|(item, text)| {
+            let text = text.or_else(|| inner_text(&index, &item));
             let title = item.title.to_lowercase();
             let body = text.unwrap_or_default().to_lowercase();
             let folder = item.path.to_lowercase();
@@ -1115,6 +1490,13 @@ fn search_blocking(root: PathBuf, query: String, folder: Option<String>) -> Res<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn note_text_skips_ink() {
+        let html = r##"<p data-ink-id="a1">Hello world</p>
+<!--vault-ink:[{"id":"s1","a":"a1","t":"pen","c":"#f06272","w":4,"p":[[1,2,0.5]]}]-->"##;
+        assert_eq!(html_to_text(html), "Hello world");
+    }
 
     #[test]
     fn resolve_blocks_escapes() {
@@ -1186,6 +1568,15 @@ mod tests {
     }
 }
 
+/// Handles the helper runs this program makes of itself (reading a file's text for search).
+/// Returns true when this run was one of those, and the app must not start.
+pub fn run_helper() -> bool {
+    #[cfg(windows)]
+    return textindex::run_extract_cli();
+    #[cfg(not(windows))]
+    false
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
@@ -1193,7 +1584,9 @@ pub fn run() {
     #[cfg(desktop)]
     let builder = builder
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| hotkey::show_main(app)))
-        .plugin(hotkey::plugin());
+        .plugin(hotkey::plugin())
+        .plugin(background::plugin())
+        .plugin(tauri_plugin_notification::init());
     builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -1227,11 +1620,32 @@ pub fn run() {
             }
             #[cfg(desktop)]
             {
-                let keys = get_hotkey(handle.clone());
-                // Another program may already own the keys; the Start-menu shortcut still works then.
-                let _ = hotkey::register(&handle, &keys);
+                let keys = hotkeys(&handle);
+                // Another program may already own some keys; the others still work, and so does the
+                // Start-menu shortcut.
+                let _ = hotkey::register_all(&handle, &keys);
                 if !cfg!(debug_assertions) {
-                    hotkey::apply_to_start_menu(keys);
+                    hotkey::apply_to_start_menu(keys.open);
+                }
+                let _ = background::setup(&handle, get_background(handle.clone()));
+                reminders::start(handle.clone(), SYSTEM_DIR, |app| app.state::<AppState>().vault.lock().unwrap().clone());
+                let h = handle.clone();
+                backup::start(move || backup_target(&h.state::<AppState>()));
+            }
+            #[cfg(windows)]
+            handle.state::<AppState>().text.start(SYSTEM_DIR, |root| {
+                let mut out = vec![];
+                walk(root, root, &mut out);
+                out
+            });
+            // The window starts hidden (tauri.conf.json); show it unless Windows start-up launched us.
+            #[cfg(desktop)]
+            let show = !(background::started_hidden() && get_background(handle.clone()));
+            #[cfg(mobile)]
+            let show = true;
+            if show {
+                if let Some(w) = handle.get_webview_window("main") {
+                    let _ = w.show();
                 }
             }
             Ok(())
@@ -1274,6 +1688,27 @@ pub fn run() {
             attach_files,
             get_hotkey,
             set_hotkey,
+            get_hotkeys,
+            set_action_hotkey,
+            overlay_shot,
+            close_overlay,
+            overlay_pass_through,
+            save_snip,
+            get_background,
+            set_background,
+            copy_note,
+            note_versions,
+            get_folder_icons,
+            set_folder_icon,
+            read_version,
+            restore_version,
+            search_status,
+            list_reminders,
+            add_reminder,
+            delete_reminder,
+            backup_info,
+            backup_now,
+            open_backup_folder,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

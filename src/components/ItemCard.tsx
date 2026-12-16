@@ -1,4 +1,4 @@
-import type { PointerEvent as ReactPointerEvent } from "react";
+import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
 import { fileUrl, formatDate, formatSize, parentOf, type Item } from "../api";
 import { Icon, kindLabel } from "../icons";
 import { FileGlyph, FolderGlyph, KindBadge } from "./TypeIcon";
@@ -20,14 +20,19 @@ export function ItemCard({
   onMenu,
   onDragStart,
   onToggleLock,
+  selected,
+  onSelect,
 }: {
   item: Item;
   vaultRoot: string;
   showFolder?: boolean;
-  onOpen: (item: Item) => void;
+  onOpen: (item: Item, e?: ReactMouseEvent) => void;
   onMenu: (item: Item, x: number, y: number) => void;
   onDragStart?: (item: Item, e: ReactPointerEvent) => void;
   onToggleLock: (item: Item) => void;
+  selected?: boolean;
+  /** Ticks / unticks the item (the round check in the corner). */
+  onSelect?: (item: Item) => void;
 }) {
   const src = item.kind === "photo" || item.kind === "video" ? fileUrl(vaultRoot, item.path) : "";
 
@@ -79,7 +84,7 @@ export function ItemCard({
     case "folder":
       body = (
         <div className="card-center tint-folder">
-          <FolderGlyph size={78} />
+          <FolderGlyph size={78} path={item.path} />
         </div>
       );
       break;
@@ -109,9 +114,10 @@ export function ItemCard({
 
   return (
     <div
-      className={`card kind-${item.kind}`}
+      className={`card kind-${item.kind} ${selected ? "selected" : ""}`}
+      aria-selected={selected}
       data-drop={item.kind === "folder" ? item.path : undefined}
-      onClick={() => onOpen(item)}
+      onClick={(e) => onOpen(item, e)}
       onPointerDown={(e) => onDragStart?.(item, e)}
       onContextMenu={(e) => {
         e.preventDefault();
@@ -122,6 +128,20 @@ export function ItemCard({
     >
       <div className="card-body">
         {body}
+        {onSelect && (
+          <button
+            className={`sel-check ${selected ? "on" : ""}`}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              onSelect(item);
+            }}
+            title={selected ? "Unselect" : "Select (Ctrl+click)"}
+            aria-label={selected ? "Unselect" : "Select"}
+          >
+            <Icon name="check" size={14} />
+          </button>
+        )}
         {(item.locked || item.lock_inherited) && (
           <span
             className={`lock-chip ${item.locked ? "" : "inherited"}`}
@@ -133,7 +153,7 @@ export function ItemCard({
       </div>
       <div className="card-foot">
         <span title={kindLabel[item.kind]}>
-          <KindBadge kind={item.kind} size={26} />
+          {item.kind === "folder" ? <FolderGlyph size={26} path={item.path} /> : <KindBadge kind={item.kind} size={26} />}
         </span>
         <div className="card-titles">
           <div className="card-title" title={item.name}>

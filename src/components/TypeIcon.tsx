@@ -1,3 +1,4 @@
+import { useFolderLogo } from "../folderIcons";
 import type { Kind } from "../api";
 import { Icon } from "../icons";
 
@@ -35,14 +36,24 @@ export function KindBadge({ kind, size = 26 }: { kind: Kind; size?: number }) {
 }
 
 /** Two-tone filled folder, clearly different from any file icon. */
-export function FolderGlyph({ size = 20, open = false }: { size?: number; open?: boolean }) {
+/** A folder picture, or the folder's own logo (emoji or picture) when `path` has one. */
+export function FolderGlyph({ size = 20, open = false, path }: { size?: number; open?: boolean; path?: string }) {
+  const logo = useFolderLogo(path);
+  if (logo && "emoji" in logo)
+    return (
+      <span className="folder-logo emoji" style={{ width: size, height: size, fontSize: size * 0.86 }} aria-hidden="true">
+        {logo.emoji}
+      </span>
+    );
+  if (logo && "src" in logo)
+    return <img className="folder-logo pic" src={logo.src} width={size} height={size} alt="" draggable={false} />;
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true" className="folder-glyph">
-      <path d="M2.5 6.5A2 2 0 0 1 4.5 4.5h4.6l2 2h8.4a2 2 0 0 1 2 2v1H2.5z" fill="#5b6ae0" />
+      <path d="M2.5 6.5A2 2 0 0 1 4.5 4.5h4.6l2 2h8.4a2 2 0 0 1 2 2v1H2.5z" fill="var(--folder-back)" />
       {open ? (
-        <path d="M3.8 9.5h17.9a1 1 0 0 1 1 1.2l-1.5 7.6a2 2 0 0 1-2 1.7H4.6a2 2 0 0 1-2-1.7L1.8 10.7a1 1 0 0 1 1-1.2z" fill="#8f9cff" />
+        <path d="M3.8 9.5h17.9a1 1 0 0 1 1 1.2l-1.5 7.6a2 2 0 0 1-2 1.7H4.6a2 2 0 0 1-2-1.7L1.8 10.7a1 1 0 0 1 1-1.2z" fill="var(--folder-front)" />
       ) : (
-        <rect x="2.5" y="8.5" width="19" height="11" rx="2" fill="#8f9cff" />
+        <rect x="2.5" y="8.5" width="19" height="11" rx="2" fill="var(--folder-front)" />
       )}
     </svg>
   );

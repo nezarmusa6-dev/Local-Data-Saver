@@ -7,7 +7,9 @@ import { consumeLongPress } from "../longPress";
 import { IS_MOBILE } from "../platform";
 
 /** "folder" = browsing folders; otherwise a Library section listing one kind from every folder. */
-export type View = "folder" | "todo" | Exclude<Kind, "folder">;
+export type View = "folder" | "todo" | "features" | "reminders" | Exclude<Kind, "folder">;
+/** Views that are their own page, not a list of items. */
+export const PAGE_VIEWS: View[] = ["todo", "features", "reminders"];
 
 export const LIBRARY: { kind: Exclude<Kind, "folder">; label: string }[] = [
   { kind: "note", label: "Notes" },
@@ -34,6 +36,8 @@ interface Props {
   onUpdates: () => void;
   onTrash: () => void;
   onHotkey: () => void;
+  onBackup: () => void;
+  onAppearance: () => void;
   updateBadge: boolean;
 }
 
@@ -95,7 +99,7 @@ function Node(p: NodeProps) {
         >
           <Icon name="chevron" size={13} />
         </button>
-        <FolderGlyph size={17} open={isOpen && hasKids} />
+        <FolderGlyph size={17} open={isOpen && hasKids} path={node.path} />
         <span className="tree-name">{node.name}</span>
         {node.locked && (
           <span className="tree-lock" title="Locked: can't be deleted">
@@ -191,6 +195,22 @@ export function Sidebar(props: Props) {
           <span className="tree-name">To-do</span>
         </div>
 
+        {!IS_MOBILE && (
+          <div className={`tree-row lib ${view === "reminders" ? "active" : ""}`} onClick={() => onView("reminders")}>
+            <span className="todo-badge feat-badge">
+              <Icon name="bell" size={13} />
+            </span>
+            <span className="tree-name">Reminders</span>
+          </div>
+        )}
+
+        <div className={`tree-row lib ${view === "features" ? "active" : ""}`} onClick={() => onView("features")}>
+          <span className="todo-badge feat-badge">
+            <Icon name="star" size={13} />
+          </span>
+          <span className="tree-name">Features</span>
+        </div>
+
         <div className="tree-head clickable" onClick={() => {
           localStorage.setItem("vault.libraryOpen", libraryOpen ? "0" : "1");
           setLibraryOpen(!libraryOpen);
@@ -257,19 +277,36 @@ export function Sidebar(props: Props) {
       </div>
 
       <div className="sidebar-foot">
-        <span className="dot" /> Local only
-        {!IS_MOBILE && (
-          <button className="update-btn" onClick={props.onHotkey} title="Keyboard shortcut that opens Vault">
-            <Icon name="keyboard" size={14} />
+        <div className="foot-tools">
+          <button onClick={props.onAppearance} title="Theme, colours and fonts">
+            <Icon name="palette" size={16} />
+            <span>Theme</span>
           </button>
-        )}
-        <button className="update-btn" onClick={props.onTrash} title="Deleted items">
-          <Icon name="trash" size={14} /> Trash
-        </button>
-        <button className={`update-btn ${props.updateBadge ? "has" : ""}`} onClick={props.onUpdates} title="App updates">
-          <Icon name="upload" size={14} /> Update
-          {props.updateBadge && <span className="badge-dot" />}
-        </button>
+          {!IS_MOBILE && (
+            <button onClick={props.onHotkey} title="Shortcuts: open Vault, draw on screen, snip">
+              <Icon name="keyboard" size={16} />
+              <span>Shortcuts</span>
+            </button>
+          )}
+          {!IS_MOBILE && (
+            <button onClick={props.onBackup} title="Backups: open the Vault Backup folder">
+              <Icon name="backup" size={16} />
+              <span>Backup</span>
+            </button>
+          )}
+          <button onClick={props.onTrash} title="Deleted items">
+            <Icon name="trash" size={16} />
+            <span>Trash</span>
+          </button>
+          <button className={props.updateBadge ? "has" : ""} onClick={props.onUpdates} title="App updates">
+            <Icon name="upload" size={16} />
+            <span>Update</span>
+            {props.updateBadge && <span className="badge-dot" />}
+          </button>
+        </div>
+        <div className="foot-status">
+          <span className="dot" /> Local only · nothing leaves this device
+        </div>
       </div>
     </aside>
   );

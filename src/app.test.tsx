@@ -55,6 +55,14 @@ const handlers: Record<string, (a: any) => unknown> = {
   search: () => [],
   set_folder_order: (a) => void order.set(a.parent, a.names),
   update_status: () => ({ version: "0.0.0", project_dir: "", project_found: false, changes_pending: false, phase: "idle", installer: null, log: [], started_ms: 0 }),
+  move_entry: (a) => {
+    const name = a.path.split("/").pop();
+    const dest = (a.destFolder ? a.destFolder + "/" : "") + name;
+    fs.set(dest, fs.get(a.path)!);
+    fs.delete(a.path);
+    return dest;
+  },
+  delete_entry: (a) => void fs.delete(a.path),
   create_note: (a) => {
     const p = (a.folder ? a.folder + "/" : "") + a.title + ".note.html";
     fs.set(p, { kind: "note", text: "" });
@@ -80,6 +88,7 @@ vi.mock("@tauri-apps/api/webview", () => ({
   getCurrentWebview: () => ({ onDragDropEvent: async () => () => {} }),
 }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
 vi.mock("@tauri-apps/api/app", () => ({
   onBackButtonPress: async () => ({ unregister() {} }),
   getVersion: async () => "0.1.2",
@@ -193,6 +202,47 @@ describe("folder order", () => {
     fireEvent.contextMenu(screen.getByText("Alpha", { selector: ".tree-name" }));
     fireEvent.click(await screen.findByText("Move down"));
     await waitFor(() => expect(names()).toEqual(["Beta", "Alpha", "Inbox"]));
+  });
+});
+
+describe("multi-select", () => {
+  beforeEach(() => {
+    fs.set("Inbox/Two.note.html", { kind: "note", text: "" });
+    fs.set("Inbox/Three.note.html", { kind: "note", text: "" });
+    fs.set("Archive", { kind: "folder" });
+  });
+  const card = (t: string) => screen.getByText(t, { selector: ".card-title" }).closest(".card")!;
+
+  it("ctrl+click and shift+click select, then moves them together", async () => {
+    await renderApp();
+    fireEvent.click(await screen.findByText("Inbox", { selector: ".card-title" }));
+    await screen.findByText("Trip", { selector: ".card-title" });
+    const titles = [...document.querySelectorAll(".grid .card-title")].map((n) => n.textContent!);
+    fireEvent.click(card(titles[0]), { ctrlKey: true });
+    fireEvent.click(card(titles[2]), { shiftKey: true });
+    await screen.findByText("3 selected");
+    fireEvent.click(screen.getByText("Move to…"));
+    fireEvent.click(await screen.findByText("Archive", { selector: ".folder-pick-row" }));
+    await waitFor(() => expect(children("Archive").length).toBe(3));
+    expect(children("Inbox")).toEqual([]);
+  });
+
+  it("selects all with Ctrl+A and deletes them", async () => {
+    await renderApp();
+    fireEvent.click(await screen.findByText("Inbox", { selector: ".card-title" }));
+    await screen.findByText("Trip", { selector: ".card-title" });
+    fireEvent.keyDown(window, { key: "a", ctrlKey: true });
+    await screen.findByText("3 selected");
+    fireEvent.click(screen.getByText("Delete", { selector: ".select-bar button" }));
+    fireEvent.click(await screen.findByText("Delete", { selector: ".modal button" }));
+    await waitFor(() => expect(children("Inbox")).toEqual([]));
+  });
+
+  it("a plain click opens when nothing is selected", async () => {
+    await renderApp();
+    fireEvent.click(await screen.findByText("Inbox", { selector: ".card-title" }));
+    fireEvent.click(await screen.findByText("Trip", { selector: ".card-title" }));
+    await screen.findByDisplayValue("Trip");
   });
 });
 

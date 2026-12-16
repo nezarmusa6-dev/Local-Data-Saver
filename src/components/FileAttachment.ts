@@ -37,6 +37,10 @@ export const FileAttachment = Node.create({
     return [{ tag: "div[data-file]" }];
   },
 
+  renderText({ node }) {
+    return `[${node.attrs.name}]`;
+  },
+
   renderHTML({ node, HTMLAttributes }) {
     const name = String(node.attrs.name);
     const dot = name.lastIndexOf(".");

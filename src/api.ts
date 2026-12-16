@@ -33,6 +33,25 @@ export interface Attachment {
   size: number;
 }
 
+export interface Version {
+  id: number;
+  size: number;
+}
+export interface Reminder {
+  id: number;
+  path: string;
+  title: string;
+  at: number;
+  message: string;
+}
+export interface BackupInfo {
+  dir: string;
+  backups: string[];
+  running: boolean;
+}
+
+export type HotkeyAction = "open" | "draw" | "snip";
+
 export const api = {
   getVault: () => invoke<string | null>("get_vault"),
   defaultVaultPath: () => invoke<string>("default_vault_path"),
@@ -63,6 +82,27 @@ export const api = {
   attachFiles: (paths: string[]) => invoke<Attachment[]>("attach_files", { paths }),
   getHotkey: () => invoke<string>("get_hotkey"),
   setHotkey: (hotkey: string) => invoke<void>("set_hotkey", { hotkey }),
+  getHotkeys: () => invoke<Record<HotkeyAction, string>>("get_hotkeys"),
+  setActionHotkey: (action: HotkeyAction, hotkey: string) => invoke<void>("set_action_hotkey", { action, hotkey }),
+  getBackground: () => invoke<boolean>("get_background"),
+  getFolderIcons: () => invoke<Record<string, string>>("get_folder_icons"),
+  setFolderIcon: (path: string, icon: string | null) => invoke<void>("set_folder_icon", { path, icon }),
+  noteVersions: (path: string) => invoke<Version[]>("note_versions", { path }),
+  readVersion: (path: string, id: number) => invoke<string>("read_version", { path, id }),
+  restoreVersion: (path: string, id: number) => invoke<void>("restore_version", { path, id }),
+  /** Files still waiting to be read for search (PDFs, Office files, pictures). */
+  searchStatus: () => invoke<number>("search_status"),
+  listReminders: (path?: string) => invoke<Reminder[]>("list_reminders", { path: path ?? null }),
+  addReminder: (path: string, at: number, message: string) => invoke<void>("add_reminder", { path, at, message }),
+  deleteReminder: (id: number) => invoke<void>("delete_reminder", { id }),
+  backupInfo: () => invoke<BackupInfo>("backup_info"),
+  /** Returns the new backup folder's name, or null when nothing changed since the last backup. */
+  backupNow: () => invoke<string | null>("backup_now"),
+  openBackupFolder: () => invoke<void>("open_backup_folder"),
+  setBackground: (on: boolean) => invoke<void>("set_background", { on }),
+  /** Puts text, formatted HTML and the note's files on the clipboard together. Returns the file count. */
+  copyNote: (args: { text: string; html: string; files: string[]; images: { name: string; data: string }[] }) =>
+    invoke<number>("copy_note", args),
   search: (query: string, folder?: string) => invoke<Item[]>("search", { query, folder: folder ?? null }),
 };
 

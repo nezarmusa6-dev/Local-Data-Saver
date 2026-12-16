@@ -16,6 +16,7 @@ import { IS_MOBILE } from "../platform";
 import { attachmentNodes, FileAttachment } from "./FileAttachment";
 import { createSlashCommand, type SlashActions } from "./SlashMenu";
 import { Icon } from "../icons";
+import { InkAnchors, InkBar, InkLayer, inkComment, splitInk, PEN_COLORS, HL_COLORS, type Stroke, type Tool } from "./Ink";
 
 const DrawModal = lazy(() => import("./Draw").then((m) => ({ default: m.DrawModal })));
 
@@ -140,16 +141,53 @@ function Swatches({
   );
 }
 
+/** Copy button with two choices: plain text only, or the whole note with its pictures and files. */
+function CopyMenu({ onCopy }: { onCopy: (all: boolean) => void }) {
+  const [open, setOpen] = useState(false);
+  const pick = (all: boolean) => {
+    setOpen(false);
+    onCopy(all);
+  };
+  return (
+    <div className="tb-pop-wrap">
+      <Btn title="Copy the whole note" on={open} onClick={() => setOpen(!open)}>
+        <Icon name="copy" size={16} />
+        <span className="tb-label">Copy</span>
+      </Btn>
+      {open && (
+        <div className="tb-pop tb-menu" onMouseLeave={() => setOpen(false)}>
+          <button onMouseDown={(e) => e.preventDefault()} onClick={() => pick(false)}>
+            <b>Text only</b>
+            <span>Just the words, no formatting</span>
+          </button>
+          {!IS_MOBILE && (
+            <button onMouseDown={(e) => e.preventDefault()} onClick={() => pick(true)}>
+              <b>Everything</b>
+              <span>Text, formatting, pictures, videos and files</span>
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function Toolbar({
   editor,
   onDraw,
   onImage,
   onFile,
+  onCopy,
+  inking,
+  onInk,
 }: {
   editor: Editor;
   onDraw: (edit: boolean) => void;
   onImage: () => void;
   onFile: () => void;
+  onCopy: (all: boolean) => void;
+  inking: boolean;
+  onInk: () => void;
 }) {
   const c = () => editor.chain().focus();
   const ts = editor.getAttributes("textStyle");
@@ -299,13 +337,23 @@ function Toolbar({
       <Btn title="Attach a file (or drop files onto the note)" onClick={onFile}>
         <Icon name="paperclip" size={16} />
       </Btn>
-      <Btn title={drawingSelected ? "Edit drawing" : "Draw"} on={drawingSelected} onClick={() => onDraw(drawingSelected)}>
+      <Btn title="Draw and highlight on top of the note (pen, highlighter, eraser)" on={inking} onClick={onInk}>
         <Icon name="pen" size={16} />
-        <span className="tb-label">{drawingSelected ? "Edit drawing" : "Draw"}</span>
+        <span className="tb-label">Draw</span>
+      </Btn>
+      <Btn
+        title={drawingSelected ? "Edit this sketch" : "Insert a sketch as a picture"}
+        on={drawingSelected}
+        onClick={() => onDraw(drawingSelected)}
+      >
+        <Icon name="board" size={16} />
+        <span className="tb-label">{drawingSelected ? "Edit sketch" : "Sketch"}</span>
       </Btn>
       <Btn title="Clear formatting" onClick={() => c().unsetAllMarks().clearNodes().run()}>
         <Icon name="eraser" size={16} />
       </Btn>
+      <span className="tb-sep" />
+      <CopyMenu onCopy={onCopy} />
 
       {editor.isActive("table") && (
         <div className="toolbar-sub">
@@ -344,12 +392,40 @@ function EditorInner({
   const [attachMsg, setAttachMsg] = useState<{ text: string; error?: boolean } | null>(null);
   const onSavedRef = useRef(onSaved);
   onSavedRef.current = onSaved;
-  const slashActions = useRef<SlashActions>({ image: () => {}, draw: () => {}, file: () => {} });
+  const slashActions = useRef<SlashActions>({ image: () => {}, draw: () => {}, file: () => {}, ink: () => {} });
   slashActions.current = {
     image: () => fileInput.current?.click(),
     draw: () => setDraw({ scene: null, pos: null }),
     file: () => pickFilesRef.current(),
+    ink: () => setInking(true),
   };
+
+  // ---------- ink (drawing on the note) ----------
+  const [parsed] = useState(() => splitInk(stripMeta(initial)));
+  const [strokes, setStrokes] = useState<Stroke[]>(parsed.strokes);
+  const strokesRef = useRef(strokes);
+  strokesRef.current = strokes;
+  const [inkUndo, setInkUndo] = useState<Stroke[][]>([]);
+  const [inking, setInking] = useState(false);
+  const [tool, setTool] = useState<Tool>("pen");
+  const [penColor, setPenColor] = useState(PEN_COLORS[0]);
+  const [hlColor, setHlColor] = useState(HL_COLORS[0]);
+  const [inkWidth, setInkWidth] = useState(4);
+  const changeInk = (next: Stroke[]) => {
+    setInkUndo((u) => [...u.slice(-49), strokesRef.current]);
+    strokesRef.current = next;
+    setStrokes(next);
+    markDirty();
+  };
+  const undoInk = () =>
+    setInkUndo((u) => {
+      if (!u.length) return u;
+      const prev = u[u.length - 1];
+      strokesRef.current = prev;
+      setStrokes(prev);
+      markDirty();
+      return u.slice(0, -1);
+    });
   const [slash] = useState(() => createSlashCommand(() => slashActions.current));
 
   const editor = useEditor({
@@ -367,6 +443,7 @@ function EditorInner({
       DetailsContent,
       DrawingImage.configure({ allowBase64: true }),
       FileAttachment,
+      InkAnchors,
       Placeholder.configure({
         includeChildren: true,
         placeholder: ({ node }) =>
@@ -379,7 +456,7 @@ function EditorInner({
       CharacterCount,
       slash,
     ],
-    content: stripMeta(initial),
+    content: parsed.html,
     autofocus: "end",
     editorProps: {
       handleDoubleClickOn: (_view, pos, node) => {
@@ -405,13 +482,17 @@ function EditorInner({
         return false;
       },
     },
-    onUpdate: () => {
-      dirty.current = true;
-      setStatus("dirty");
-      window.clearTimeout(timer.current);
-      timer.current = window.setTimeout(() => saveRef.current(), 700);
-    },
+    onUpdate: () => markDirtyRef.current(),
   });
+
+  function markDirty() {
+    dirty.current = true;
+    setStatus("dirty");
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => saveRef.current(), 700);
+  }
+  const markDirtyRef = useRef(markDirty);
+  markDirtyRef.current = markDirty;
 
   const save = async () => {
     window.clearTimeout(timer.current);
@@ -419,7 +500,7 @@ function EditorInner({
     dirty.current = false;
     setStatus("saving");
     try {
-      await api.writeText(path, META + editor.getHTML());
+      await api.writeText(path, META + editor.getHTML() + inkComment(strokesRef.current));
       setStatus("saved");
       onSavedRef.current();
     } catch {
@@ -450,6 +531,33 @@ function EditorInner({
     const paths = picked === null ? [] : Array.isArray(picked) ? picked : [picked];
     await attach(paths.length, () => api.attachFiles(paths));
   };
+  const flash = (text: string) => {
+    setAttachMsg({ text });
+    window.setTimeout(() => setAttachMsg((m) => (m?.text === text ? null : m)), 3000);
+  };
+  /** Copies the whole note: text only, or text + formatting + pictures + attached files. */
+  const copyNote = async (all: boolean) => {
+    if (!editor) return;
+    const text = editor.getText({ blockSeparator: "\n\n" }).trim();
+    try {
+      if (!all) {
+        await navigator.clipboard.writeText(text);
+        return flash("Text copied");
+      }
+      const files: string[] = [];
+      const images: { name: string; data: string }[] = [];
+      editor.state.doc.descendants((node) => {
+        if (node.type.name === "fileAttachment" && node.attrs.path) files.push(node.attrs.path);
+        if (node.type.name === "image" && String(node.attrs.src).startsWith("data:image/"))
+          images.push({ name: String(node.attrs.alt || "Picture").replace(/\.[a-z0-9]{1,5}$/i, ""), data: node.attrs.src });
+      });
+      const count = await api.copyNote({ text, html: editor.getHTML(), files, images });
+      flash(count ? `Copied text + ${count} file${count === 1 ? "" : "s"}. Paste anywhere` : "Copied");
+    } catch (err) {
+      setAttachMsg({ text: `Copy failed: ${errText(err)}`, error: true });
+    }
+  };
+
   const pickFilesRef = useRef(pickFiles);
   pickFilesRef.current = pickFiles;
   useEffect(() => registerDropTarget((paths) => void attachRef.current(paths.length, () => api.attachFiles(paths))), []);
@@ -471,6 +579,9 @@ function EditorInner({
         editor={editor}
         onImage={() => fileInput.current?.click()}
         onFile={() => void pickFiles()}
+        onCopy={(all) => void copyNote(all)}
+        inking={inking}
+        onInk={() => setInking(!inking)}
         onDraw={(edit) => {
           if (edit) {
             const pos = editor.state.selection.from;
@@ -478,18 +589,49 @@ function EditorInner({
           } else setDraw({ scene: null, pos: null });
         }}
       />
+      {inking && (
+        <InkBar
+          tool={tool}
+          setTool={setTool}
+          color={tool === "highlighter" ? hlColor : penColor}
+          setColor={tool === "highlighter" ? setHlColor : setPenColor}
+          width={inkWidth}
+          setWidth={setInkWidth}
+          canUndo={inkUndo.length > 0}
+          onUndo={undoInk}
+          onClear={() => strokes.length && window.confirm("Remove all drawing and highlighting from this note?") && changeInk([])}
+          onDone={() => setInking(false)}
+        />
+      )}
       <div
         className="rich-scroll"
+        tabIndex={-1}
         onKeyDown={(e) => {
           if (e.key === "s" && (e.ctrlKey || e.metaKey)) {
             e.preventDefault();
             saveRef.current();
+          } else if (inking && e.key.toLowerCase() === "z" && (e.ctrlKey || e.metaKey)) {
+            e.preventDefault();
+            undoInk();
+          } else if (inking && e.key === "Escape") {
+            setInking(false);
           }
         }}
       >
         <div className="rich-content">
           {header}
-          <EditorContent editor={editor} />
+          <div className="ink-wrap">
+            <EditorContent editor={editor} />
+            <InkLayer
+              editor={editor}
+              strokes={strokes}
+              onChange={changeInk}
+              active={inking}
+              tool={tool}
+              color={tool === "highlighter" ? hlColor : penColor}
+              width={inkWidth}
+            />
+          </div>
         </div>
       </div>
 

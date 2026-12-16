@@ -4,14 +4,22 @@ import { onBackButtonPress } from "@tauri-apps/api/app";
 import { IS_MOBILE } from "./platform";
 import { consumeLongPress, startLongPress } from "./longPress";
 import { PhoneUpdatePanel } from "./components/PhoneUpdatePanel";
-import type { PointerEvent as ReactPointerEvent } from "react";
+import type { MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { api, errText, flushAll, parentOf, type FolderNode, type Item, type Kind } from "./api";
 import { Icon } from "./icons";
-import { LIBRARY, Sidebar, type View } from "./components/Sidebar";
+import { LIBRARY, PAGE_VIEWS, Sidebar, type View } from "./components/Sidebar";
+import { RemindersPage } from "./components/RemindersPage";
 import { NotePage } from "./components/NotePage";
 import { HotkeyPanel } from "./components/HotkeyPanel";
+import { BackupPanel } from "./components/BackupPanel";
+import { LogoPanel } from "./components/LogoPanel";
+import { AppearancePanel } from "./components/AppearancePanel";
+import { loadFolderIcons } from "./folderIcons";
+import { listen } from "@tauri-apps/api/event";
+import type { Reminder } from "./api";
 import { TodoPage } from "./components/TodoPage";
+import { FeaturesPage } from "./components/FeaturesPage";
 import { FolderGlyph, KindBadge } from "./components/TypeIcon";
 import { useDragMove, type Place } from "./useDragMove";
 import { UpdatePanel } from "./components/UpdatePanel";
@@ -44,10 +52,13 @@ function lockedFolderSet(nodes: FolderNode[], out = new Set<string>()): Set<stri
 type ModalState =
   | { type: "form"; title: string; fields: Field[]; submitLabel?: string; onSubmit: (v: Record<string, string>) => Promise<void> }
   | { type: "confirm"; title: string; message: string; confirmLabel: string; onConfirm: () => Promise<void> }
-  | { type: "move"; target: Target }
+  | { type: "move"; targets: Target[] }
   | { type: "vault" }
   | { type: "update" }
   | { type: "hotkey" }
+  | { type: "backup" }
+  | { type: "appearance" }
+  | { type: "logo"; path: string; name: string }
   | null;
 
 const FILTERS: { key: Kind | "all"; label: string }[] = [
@@ -84,6 +95,10 @@ export default function App() {
   const [dragging, setDragging] = useState(false);
   const [updateBadge, setUpdateBadge] = useState(false);
   const [drawer, setDrawer] = useState(false);
+  // Multi-select: paths of the ticked items in the grid, and whether "Select" mode is on.
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const [selectMode, setSelectMode] = useState(false);
+  const selectAnchor = useRef<string | null>(null);
   const pickFiles = useRef<HTMLInputElement>(null);
   const pickGallery = useRef<HTMLInputElement>(null);
   const pickCamera = useRef<HTMLInputElement>(null);
@@ -97,6 +112,25 @@ export default function App() {
   viewingRef.current = viewing;
   const viewRef = useRef(view);
   viewRef.current = view;
+
+  // Reminders that came due while Vault was running; shown one at a time.
+  const [due, setDue] = useState<Reminder[]>([]);
+  useEffect(() => {
+    const off = listen<Reminder>("reminder-due", (e) => setDue((d) => [...d, e.payload]));
+    return () => void off.then((f) => f());
+  }, []);
+  // A snip finished in its overlay window: show it.
+  const refreshRef = useRef<() => void>(() => {});
+  useEffect(() => {
+    const off = listen<string>("snip-saved", () => {
+      setToast({ text: "Snip saved to the “Snips” folder" });
+      window.setTimeout(() => setToast((t) => (t?.text.startsWith("Snip saved") ? null : t)), 3200);
+      refreshRef.current();
+    });
+    return () => void off.then((f) => f());
+  }, []);
+  // While searching, say if files are still being read (PDFs, Office files, pictures).
+  const [reading, setReading] = useState(0);
 
   const notify = useCallback((text: string, error = false) => {
     setToast({ text, error });
@@ -124,10 +158,10 @@ export default function App() {
   const refresh = useCallback(async () => {
     if (!vault) return;
     try {
-      const [f, i] = await Promise.all([api.listFolders(), api.listItems(currentRef.current)]);
+      const [f, i] = await Promise.all([api.listFolders(), api.listItems(currentRef.current), loadFolderIcons()]);
       setFolders(f);
       setItems(i);
-      if (viewRef.current !== "folder" && viewRef.current !== "todo") setLibrary(await api.search(`type:${viewRef.current}`));
+      if (viewRef.current !== "folder" && !PAGE_VIEWS.includes(viewRef.current)) setLibrary(await api.search(`type:${viewRef.current}`));
     } catch (err) {
       // Folder probably vanished (deleted/renamed outside the app): fall back to the top level.
       if (currentRef.current) setCurrent("");
@@ -136,6 +170,7 @@ export default function App() {
     if (query.trim()) runSearch(query);
   }, [vault, query, runSearch, notify]);
 
+  refreshRef.current = refresh;
   useEffect(() => {
     refresh();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -174,7 +209,7 @@ export default function App() {
     setCurrent(loc.folder);
     setQuery("");
     setViewing(null);
-    if (loc.view !== "folder" && loc.view !== "todo") {
+    if (loc.view !== "folder" && !PAGE_VIEWS.includes(loc.view)) {
       setLibrary([]);
       api.search(`type:${loc.view}`).then(setLibrary);
     }
@@ -524,6 +559,70 @@ export default function App() {
     [followPath, notify, refresh, placeFolder],
   );
 
+  const clearSelection = useCallback(() => {
+    setSelected(new Set());
+    setSelectMode(false);
+    selectAnchor.current = null;
+  }, []);
+
+  /** Moves several items into `dest`. Items inside a folder that is also being moved go along with it. */
+  const moveMany = useCallback(
+    async (targets: Target[], dest: string) => {
+      const list = targets.filter((t) => !targets.some((o) => o !== t && t.path.startsWith(o.path + "/")));
+      await flushAll();
+      let moved = 0;
+      const errors: string[] = [];
+      for (const t of list) {
+        if (parentOf(t.path) === dest) continue;
+        try {
+          const newPath = await api.move(t.path, dest);
+          await followPath(t.path, newPath);
+          moved++;
+        } catch (err) {
+          errors.push(`${t.title}: ${errText(err)}`);
+        }
+      }
+      const where = dest ? `“${dest.split("/").pop()}”` : "the top level";
+      if (errors.length) notify(`Moved ${moved}, ${errors.length} failed: ${errors[0]}`, true);
+      else if (moved) notify(`Moved ${moved} item${moved === 1 ? "" : "s"} to ${where}`);
+      clearSelection();
+      refresh();
+    },
+    [followPath, notify, refresh, clearSelection],
+  );
+
+  const removeMany = (targets: Target[]) => {
+    const locked = targets.filter((t) => t.locked || t.lock_inherited);
+    const list = targets.filter((t) => !t.locked && !t.lock_inherited);
+    if (!list.length) return notify("Those items are locked. Unlock them first to delete them.", true);
+    const folders = list.filter((t) => t.kind === "folder").length;
+    setModal({
+      type: "confirm",
+      title: `Delete ${list.length} item${list.length === 1 ? "" : "s"}?`,
+      message:
+        `They move to the vault trash (.vault/trash), where you can restore them.` +
+        (folders ? ` ${folders} of them ${folders === 1 ? "is a folder" : "are folders"}: everything inside goes too.` : "") +
+        (locked.length ? ` ${locked.length} locked item${locked.length === 1 ? " is" : "s are"} kept.` : ""),
+      confirmLabel: "Delete",
+      onConfirm: async () => {
+        await flushAll();
+        const errors: string[] = [];
+        let done = 0;
+        for (const t of list.filter((t) => !list.some((o) => o !== t && t.path.startsWith(o.path + "/")))) {
+          try {
+            await api.remove(t.path);
+            done++;
+          } catch (err) {
+            errors.push(`${t.title}: ${errText(err)}`);
+          }
+        }
+        notify(errors.length ? `Deleted ${done}, ${errors.length} failed: ${errors[0]}` : `Moved ${done} item${done === 1 ? "" : "s"} to trash`, errors.length > 0);
+        clearSelection();
+        refresh();
+      },
+    });
+  };
+
   /** Move a folder one step up or down among its siblings (menu / phone friendly). */
   const nudgeFolder = useCallback(
     async (t: Target, dir: -1 | 1) => {
@@ -543,7 +642,19 @@ export default function App() {
     [notify, refresh],
   );
 
-  const { drag, begin: beginDrag, suppressClick } = useDragMove(moveTo);
+  // Dragging one of several ticked items moves all of them.
+  const selectedRef = useRef(selected);
+  selectedRef.current = selected;
+  const shownRef = useRef<Item[]>([]);
+  const dropMove = useCallback(
+    (t: Target, dest: string, place: Place | null) => {
+      const sel = selectedRef.current;
+      if (sel.size > 1 && sel.has(t.path)) return void moveMany(shownRef.current.filter((i) => sel.has(i.path)), dest);
+      return moveTo(t, dest, place);
+    },
+    [moveMany, moveTo],
+  );
+  const { drag, begin: beginDrag, suppressClick } = useDragMove(dropMove);
 
   /** Mouse: drag to move. Touch: long-press opens the item's menu (scrolling stays free). */
   const onItemPointer = (t: Target, e: ReactPointerEvent) => {
@@ -551,8 +662,30 @@ export default function App() {
     else startLongPress(e, (x, y) => setMenu({ target: t, x, y }));
   };
 
-  const openTarget = (item: Item) => {
+  const toggleSelect = (item: Item) => {
+    setSelected((s) => {
+      const n = new Set(s);
+      if (n.has(item.path)) n.delete(item.path);
+      else n.add(item.path);
+      return n;
+    });
+    selectAnchor.current = item.path;
+  };
+
+  /** Click: open. Ctrl+click: tick it. Shift+click: tick everything from the last ticked one. While items are ticked, a click ticks too. */
+  const openTarget = (item: Item, e?: ReactMouseEvent) => {
     if (suppressClick.current || consumeLongPress()) return;
+    if (e?.shiftKey && selectAnchor.current) {
+      const list = shownRef.current;
+      const a = list.findIndex((i) => i.path === selectAnchor.current);
+      const b = list.findIndex((i) => i.path === item.path);
+      if (a >= 0 && b >= 0) {
+        const [from, to] = a < b ? [a, b] : [b, a];
+        setSelected((s) => new Set([...s, ...list.slice(from, to + 1).map((i) => i.path)]));
+        return;
+      }
+    }
+    if (e?.ctrlKey || e?.metaKey || e?.shiftKey || selectMode || selectedRef.current.size > 0) return toggleSelect(item);
     openItem(item);
   };
 
@@ -567,9 +700,23 @@ export default function App() {
       } else if (mod && e.key.toLowerCase() === "n" && !modal && !viewing && !page) {
         e.preventDefault();
         newNote();
+      } else if (
+        mod &&
+        e.key.toLowerCase() === "a" &&
+        !modal &&
+        !viewing &&
+        !page &&
+        !(e.target instanceof Element && e.target.closest("input, textarea, select, [contenteditable=true]"))
+      ) {
+        e.preventDefault();
+        setSelected(new Set(shownRef.current.map((i) => i.path)));
       } else if (e.key === "Escape") {
         setMenu(null);
         setNewMenu(false);
+        if (!modal && !viewing) {
+          setSelected(new Set());
+          setSelectMode(false);
+        }
       } else if (e.altKey && e.key === "ArrowLeft") {
         e.preventDefault();
         goBack();
@@ -645,9 +792,34 @@ export default function App() {
     const list = results ?? (view !== "folder" ? library : items);
     return results || filter === "all" ? list : list.filter((i) => i.kind === filter || i.kind === "folder");
   }, [results, items, library, view, filter]);
+  shownRef.current = shown;
+  // Keep only ticked items that are still on screen (after moving folder, searching, deleting…).
+  useEffect(() => {
+    setSelected((s) => {
+      if (!s.size) return s;
+      const paths = new Set(shown.map((i) => i.path));
+      const keep = [...s].filter((p) => paths.has(p));
+      return keep.length === s.size ? s : new Set(keep);
+    });
+  }, [shown]);
+  useEffect(() => {
+    if (page) {
+      setSelected(new Set());
+      setSelectMode(false);
+    }
+  }, [page]);
+  const selectedItems = shown.filter((i) => selected.has(i.path));
+  const selecting = selectMode || selected.size > 0;
 
   const crumbs = current ? current.split("/") : [];
   const searching = results !== null;
+  useEffect(() => {
+    if (!searching || IS_MOBILE) return setReading(0);
+    const check = () => api.searchStatus().then(setReading).catch(() => {});
+    check();
+    const t = window.setInterval(check, 3000);
+    return () => window.clearInterval(t);
+  }, [searching]);
   const folderName = current.split("/").pop() || "Vault";
   const libLabel = LIBRARY.find((l) => l.kind === view)?.label ?? "";
 
@@ -691,12 +863,22 @@ export default function App() {
         onUpdates={() => setModal({ type: "update" })}
         onTrash={openTrash}
         onHotkey={() => setModal({ type: "hotkey" })}
+        onBackup={() => setModal({ type: "backup" })}
+        onAppearance={() => setModal({ type: "appearance" })}
         updateBadge={updateBadge}
       />
 
       <main className="main">
         {view === "todo" && !page ? (
           <TodoPage onMenu={() => setDrawer(true)} notify={notify} />
+        ) : view === "reminders" && !page ? (
+          <RemindersPage
+            onMenu={() => setDrawer(true)}
+            notify={notify}
+            onOpen={(path) => api.getItem(path).then(openItem).catch(() => notify("That note is no longer in the vault", true))}
+          />
+        ) : view === "features" && !page ? (
+          <FeaturesPage onMenu={() => setDrawer(true)} />
         ) : page ? (
           <NotePage
             item={page}
@@ -713,6 +895,7 @@ export default function App() {
             }}
             onChanged={refresh}
             onMenu={(item, x, y) => setMenu({ target: item, x, y })}
+            notify={notify}
           />
         ) : (
         <>
@@ -807,6 +990,11 @@ export default function App() {
               <strong>
                 {results.length} result{results.length === 1 ? "" : "s"}
               </strong>
+              {reading > 0 && (
+                <span className="muted" title="Text inside PDFs, Word files and pictures becomes searchable once read">
+                  · still reading {reading} file{reading === 1 ? "" : "s"}
+                </span>
+              )}
               <span className="scope">
                 <button className={scopeAll ? "on" : ""} onClick={() => setScopeAll(true)}>
                   Everywhere
@@ -816,7 +1004,7 @@ export default function App() {
                 </button>
               </span>
             </div>
-          ) : view !== "folder" && view !== "todo" ? (
+          ) : view !== "folder" && view !== "todo" && view !== "features" && view !== "reminders" ? (
             <div className="crumbs lib-title">
               <KindBadge kind={view} size={24} />
               <strong>{libLabel}</strong>
@@ -836,6 +1024,11 @@ export default function App() {
                 </span>
               ))}
             </div>
+          )}
+          {shown.length > 0 && !selecting && (
+            <button className="select-btn" onClick={() => setSelectMode(true)} title="Pick several items to move or delete (Ctrl+click, Ctrl+A)">
+              <Icon name="check" size={14} /> Select
+            </button>
           )}
           {view === "folder" && (
             <div className="filters">
@@ -867,7 +1060,7 @@ export default function App() {
               onBoard={newBoard}
             />
           ) : (
-            <div className="grid">
+            <div className={`grid ${selecting ? "selecting" : ""}`}>
               {shown.map((it) => (
                 <ItemCard
                   key={it.path}
@@ -878,6 +1071,8 @@ export default function App() {
                   onMenu={(item, x, y) => setMenu({ target: item, x, y })}
                   onDragStart={onItemPointer}
                   onToggleLock={toggleLock}
+                  selected={selected.has(it.path)}
+                  onSelect={toggleSelect}
                 />
               ))}
             </div>
@@ -939,8 +1134,11 @@ export default function App() {
 
       {drag && (
         <div className="drag-ghost" style={{ left: drag.x + 14, top: drag.y + 10 }}>
-          {drag.target.kind === "folder" ? <FolderGlyph size={20} /> : <KindBadge kind={drag.target.kind} size={20} />}
-          <span className="drag-title">{drag.target.title}</span>
+          {drag.target.kind === "folder" ? <FolderGlyph size={20} path={drag.target.path} /> : <KindBadge kind={drag.target.kind} size={20} />}
+          <span className="drag-title">
+            {drag.target.title}
+            {selected.size > 1 && selected.has(drag.target.path) ? ` + ${selected.size - 1} more` : ""}
+          </span>
           <span className={`drag-dest ${drag.dest !== null ? "ok" : ""}`}>
             {drag.place
               ? `${drag.place.where === "before" ? "↑ above" : "↓ below"} ${drag.place.ref.split("/").pop()}`
@@ -977,10 +1175,16 @@ export default function App() {
               else api.getItem(t.path).then(openItem);
             },
             rename: () => rename(menu.target),
-            move: () => setModal({ type: "move", target: menu.target }),
+            move: () => setModal({ type: "move", targets: [menu.target] }),
+            select: () => {
+              setSelectMode(true);
+              setSelected((s) => new Set([...s, menu.target.path]));
+              selectAnchor.current = menu.target.path;
+            },
             reveal: () => api.revealItem(menu.target.path),
             external: () => api.openItem(menu.target.path),
             newSub: () => newFolder(menu.target.path),
+            logo: () => setModal({ type: "logo", path: menu.target.path, name: menu.target.title }),
             lock: () => toggleLock(menu.target),
             up: () => nudgeFolder(menu.target, -1),
             down: () => nudgeFolder(menu.target, 1),
@@ -1021,16 +1225,41 @@ export default function App() {
       )}
       {modal?.type === "move" && (
         <MoveModal
-          itemName={modal.target.title}
-          itemPath={modal.target.path}
+          itemName={modal.targets.length === 1 ? `"${modal.targets[0].title}"` : `${modal.targets.length} items`}
+          itemPaths={modal.targets.map((t) => t.path)}
           folders={folders}
           onClose={() => setModal(null)}
-          onMove={(dest) => moveTo(modal.target, dest)}
+          onMove={(dest) => (modal.targets.length === 1 ? moveTo(modal.targets[0], dest) : moveMany(modal.targets, dest))}
         />
       )}
       {modal?.type === "update" &&
         (IS_MOBILE ? <PhoneUpdatePanel onClose={() => setModal(null)} /> : <UpdatePanel onClose={() => setModal(null)} />)}
       {modal?.type === "hotkey" && <HotkeyPanel onClose={() => setModal(null)} onSaved={(m) => notify(m)} />}
+      {modal?.type === "appearance" && <AppearancePanel onClose={() => setModal(null)} />}
+      {modal?.type === "backup" && <BackupPanel onClose={() => setModal(null)} notify={notify} />}
+      {modal?.type === "logo" && <LogoPanel path={modal.path} name={modal.name} onClose={() => setModal(null)} notify={notify} />}
+      {due.length > 0 && (
+        <div className="reminder-banner" role="alert">
+          <Icon name="bell" size={18} />
+          <div>
+            <b>Reminder: {due[0].title}</b>
+            {due[0].message && <span>{due[0].message}</span>}
+          </div>
+          <button
+            className="btn primary"
+            onClick={() => {
+              const r = due[0];
+              setDue((d) => d.slice(1));
+              api.getItem(r.path).then(openItem).catch(() => notify(`“${r.title}” is no longer in the vault`, true));
+            }}
+          >
+            Open
+          </button>
+          <button className="btn ghost" onClick={() => setDue((d) => d.slice(1))}>
+            Dismiss{due.length > 1 ? ` (${due.length - 1} more)` : ""}
+          </button>
+        </div>
+      )}
       {modal?.type === "vault" && (
         <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && setModal(null)}>
           <VaultSetup
@@ -1045,13 +1274,34 @@ export default function App() {
         </div>
       )}
 
+      {selecting && !page && (
+        <div className="select-bar" onClick={(e) => e.stopPropagation()}>
+          <strong>{selected.size} selected</strong>
+          <button
+            className="btn ghost"
+            onClick={() => setSelected(selected.size === shown.length ? new Set() : new Set(shown.map((i) => i.path)))}
+          >
+            {selected.size === shown.length && shown.length > 0 ? "Select none" : "Select all"}
+          </button>
+          <button className="btn" disabled={!selected.size} onClick={() => setModal({ type: "move", targets: selectedItems })}>
+            <Icon name="move" size={15} /> Move to…
+          </button>
+          <button className="btn danger" disabled={!selected.size} onClick={() => removeMany(selectedItems)}>
+            <Icon name="trash" size={15} /> Delete
+          </button>
+          <button className="icon-btn" onClick={clearSelection} title="Done selecting (Esc)" aria-label="Done selecting">
+            <Icon name="close" size={16} />
+          </button>
+        </div>
+      )}
+
       {toast && <div className={`toast ${toast.error ? "error" : ""}`}>{toast.text}</div>}
     </div>
   );
 }
 
 type MenuActions = Record<
-  "open" | "rename" | "move" | "reveal" | "external" | "newSub" | "lock" | "up" | "down" | "remove",
+  "open" | "rename" | "move" | "reveal" | "external" | "newSub" | "lock" | "up" | "down" | "remove" | "logo" | "select",
   () => void
 >;
 
@@ -1074,8 +1324,16 @@ function MenuItems({ target, actions, onClose }: { target: Target; actions: Menu
       <button onClick={run(actions.rename)}>
         <Icon name="edit" size={15} /> Rename
       </button>
+      {isFolder && (
+        <button onClick={run(actions.logo)}>
+          <Icon name="star" size={15} /> Folder logo…
+        </button>
+      )}
       <button onClick={run(actions.move)}>
         <Icon name="move" size={15} /> Move to…
+      </button>
+      <button onClick={run(actions.select)}>
+        <Icon name="check" size={15} /> Select
       </button>
       {isFolder && (
         <div className="menu-pair">

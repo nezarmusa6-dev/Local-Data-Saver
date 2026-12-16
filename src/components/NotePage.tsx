@@ -1,4 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from "react";
+import { IS_MOBILE } from "../platform";
+import { HistoryPanel, ReminderPanel } from "./NoteExtras";
 import { api, errText, formatDate, parentOf, type Item } from "../api";
 import { Icon } from "../icons";
 import { RichEditor } from "./RichEditor";
@@ -18,6 +20,7 @@ export function NotePage({
   onRename,
   onChanged,
   onMenu,
+  notify,
 }: {
   item: Item;
   onBack: () => void;
@@ -28,7 +31,11 @@ export function NotePage({
   onRename: (title: string) => Promise<void>;
   onChanged: () => void;
   onMenu: (item: Item, x: number, y: number) => void;
+  notify?: (msg: string, error?: boolean) => void;
 }) {
+  const [panel, setPanel] = useState<"history" | "remind" | null>(null);
+  // Bumped after a restore, so the editor reloads the note from disk.
+  const [reload, setReload] = useState(0);
   const [title, setTitle] = useState(item.title);
   const [error, setError] = useState("");
   useEffect(() => setTitle(item.title), [item.path, item.title]);
@@ -117,6 +124,16 @@ export function NotePage({
           </span>
         </nav>
         <div className="viewer-actions">
+          {!IS_MOBILE && (
+            <button className="icon-btn" title="Remind me about this" onClick={() => setPanel("remind")}>
+              <Icon name="bell" />
+            </button>
+          )}
+          {isRich && (
+            <button className="icon-btn" title="History: earlier versions of this note" onClick={() => setPanel("history")}>
+              <Icon name="history" />
+            </button>
+          )}
           <button className="icon-btn desk-only" title="Show in File Explorer" onClick={() => api.revealItem(item.path)}>
             <Icon name="reveal" />
           </button>
@@ -132,7 +149,7 @@ export function NotePage({
             <WhiteboardEditor key={item.path} path={item.path} onSaved={onChanged} />
           </Suspense>
         ) : isRich ? (
-          <RichEditor key={item.path} path={item.path} onSaved={onChanged} header={header} />
+          <RichEditor key={`${item.path}#${reload}`} path={item.path} onSaved={onChanged} header={header} />
         ) : (
           <div className="rich">
             <div className="rich-content plain-head">{header}</div>
@@ -140,6 +157,21 @@ export function NotePage({
           </div>
         )}
       </div>
+
+      {panel === "history" && (
+        <HistoryPanel
+          path={item.path}
+          onClose={() => setPanel(null)}
+          onRestored={() => {
+            setReload((n) => n + 1);
+            onChanged();
+            notify?.("Version restored");
+          }}
+        />
+      )}
+      {panel === "remind" && (
+        <ReminderPanel path={item.path} title={item.title} onClose={() => setPanel(null)} onSaved={(m) => notify?.(m)} />
+      )}
     </div>
   );
 }

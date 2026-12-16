@@ -1,4 +1,5 @@
-//! System-wide keyboard shortcut that brings the Vault window to the front (desktop only).
+//! System-wide keyboard shortcuts (desktop only): one brings the Vault window to the front, one
+//! toggles the draw-on-screen overlay, one starts a snip (see overlay.rs).
 //!
 //! Two layers, so the shortcut works whether or not Vault is already running:
 //! - while running: a global hotkey registered by the app shows and focuses the window;
@@ -6,10 +7,62 @@
 //!   launches the app. If it was in fact running, the single-instance plugin hands the launch
 //!   over to the open window instead of starting a second copy.
 
+use std::sync::Mutex;
 use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 pub const DEFAULT_HOTKEY: &str = "Ctrl+Alt+V";
+pub const DEFAULT_DRAW: &str = "Ctrl+Alt+D";
+pub const DEFAULT_SNIP: &str = "Ctrl+Alt+S";
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Action {
+    Open,
+    Draw,
+    Snip,
+}
+
+impl Action {
+    pub fn parse(s: &str) -> Option<Action> {
+        match s {
+            "open" => Some(Action::Open),
+            "draw" => Some(Action::Draw),
+            "snip" => Some(Action::Snip),
+            _ => None,
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Action::Open => "opening Vault",
+            Action::Draw => "drawing on the screen",
+            Action::Snip => "snipping",
+        }
+    }
+}
+
+/// The keys for each action ("" = turned off).
+#[derive(Clone, serde::Serialize)]
+pub struct Keys {
+    pub open: String,
+    pub draw: String,
+    pub snip: String,
+}
+
+impl Keys {
+    pub fn get_mut(&mut self, a: Action) -> &mut String {
+        match a {
+            Action::Open => &mut self.open,
+            Action::Draw => &mut self.draw,
+            Action::Snip => &mut self.snip,
+        }
+    }
+    fn list(&self) -> [(Action, &str); 3] {
+        [(Action::Open, &self.open), (Action::Draw, &self.draw), (Action::Snip, &self.snip)]
+    }
+}
+
+/// Which registered shortcut (by id) runs which action.
+static BINDINGS: Mutex<Vec<(u32, Action)>> = Mutex::new(Vec::new());
 
 pub fn show_main<R: Runtime>(app: &AppHandle<R>) {
     if let Some(w) = app.get_webview_window("main") {
@@ -21,9 +74,15 @@ pub fn show_main<R: Runtime>(app: &AppHandle<R>) {
 
 pub fn plugin<R: Runtime>() -> tauri::plugin::TauriPlugin<R> {
     tauri_plugin_global_shortcut::Builder::new()
-        .with_handler(|app, _shortcut, event| {
-            if event.state() == ShortcutState::Pressed {
-                show_main(app);
+        .with_handler(|app, shortcut, event| {
+            if event.state() != ShortcutState::Pressed {
+                return;
+            }
+            let action = BINDINGS.lock().unwrap().iter().find(|(id, _)| *id == shortcut.id()).map(|(_, a)| *a);
+            match action {
+                Some(Action::Draw) => crate::overlay::toggle_draw(app),
+                Some(Action::Snip) => crate::overlay::toggle_snip(app),
+                _ => show_main(app),
             }
         })
         .build()
@@ -43,17 +102,34 @@ pub fn validate(hotkey: &str) -> Result<Shortcut, String> {
     hotkey.parse::<Shortcut>().map_err(|e| format!("Not a valid shortcut: {e}"))
 }
 
-/// Swaps the app-wide hotkey. An empty string turns it off.
-pub fn register<R: Runtime>(app: &AppHandle<R>, hotkey: &str) -> Result<(), String> {
+/// Registers every action's keys, replacing what was registered before. Keys that fail are
+/// skipped (the others still work); the first problem is returned.
+pub fn register_all<R: Runtime>(app: &AppHandle<R>, keys: &Keys) -> Result<(), String> {
     let gs = app.global_shortcut();
     let _ = gs.unregister_all();
-    if hotkey.is_empty() {
-        return Ok(());
+    let mut bindings = BINDINGS.lock().unwrap();
+    bindings.clear();
+    let mut first_err: Option<String> = None;
+    for (action, hotkey) in keys.list() {
+        if hotkey.is_empty() {
+            continue;
+        }
+        let res = validate(hotkey).and_then(|sc| {
+            if let Some((_, other)) = bindings.iter().find(|(id, _)| *id == sc.id()) {
+                return Err(format!("{hotkey} is already used for {}", other.label()));
+            }
+            gs.register(sc)
+                .map(|_| sc)
+                .map_err(|e| format!("{hotkey} is already used by another program ({e}). Pick a different one."))
+        });
+        match res {
+            Ok(sc) => bindings.push((sc.id(), action)),
+            Err(err) => {
+                first_err.get_or_insert(err);
+            }
+        }
     }
-    let sc = validate(hotkey)?;
-    gs.register(sc).map_err(|e| {
-        format!("{hotkey} is already used by another program ({e}). Pick a different one.")
-    })
+    first_err.map_or(Ok(()), Err)
 }
 
 /// Puts the hotkey on the Start-menu shortcut so it also launches Vault when closed.

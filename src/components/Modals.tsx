@@ -189,23 +189,24 @@ function flatten(nodes: FolderNode[], depth = 0, out: { path: string; name: stri
 
 export function MoveModal({
   itemName,
-  itemPath,
+  itemPaths,
   folders,
   onMove,
   onClose,
 }: {
   itemName: string;
-  itemPath: string;
+  /** What is being moved: folders can't go into themselves. */
+  itemPaths: string[];
   folders: FolderNode[];
   onMove: (dest: string) => Promise<void>;
   onClose: () => void;
 }) {
   const [error, setError] = useState("");
   const options = [{ path: "", name: "Vault (top level)", depth: 0 }, ...flatten(folders, 1)].filter(
-    (f) => f.path !== itemPath && !f.path.startsWith(itemPath + "/"),
+    (f) => !itemPaths.some((p) => f.path === p || f.path.startsWith(p + "/")),
   );
   return (
-    <Modal title={`Move "${itemName}"`} onClose={onClose}>
+    <Modal title={`Move ${itemName}`} onClose={onClose}>
       <div className="folder-pick">
         {options.map((f) => (
           <button
