@@ -19,6 +19,7 @@ import { loadFolderIcons } from "./folderIcons";
 import { listen } from "@tauri-apps/api/event";
 import type { Reminder } from "./api";
 import { TodoPage } from "./components/TodoPage";
+import { NotebookPage } from "./components/NotebookPage";
 import { FeaturesPage } from "./components/FeaturesPage";
 import { FolderGlyph, KindBadge } from "./components/TypeIcon";
 import { useDragMove, type Place } from "./useDragMove";
@@ -871,6 +872,8 @@ export default function App() {
       <main className="main">
         {view === "todo" && !page ? (
           <TodoPage onMenu={() => setDrawer(true)} notify={notify} />
+        ) : view === "notebook" && !page ? (
+          <NotebookPage onMenu={() => setDrawer(true)} notify={notify} />
         ) : view === "reminders" && !page ? (
           <RemindersPage
             onMenu={() => setDrawer(true)}
@@ -1004,7 +1007,7 @@ export default function App() {
                 </button>
               </span>
             </div>
-          ) : view !== "folder" && view !== "todo" && view !== "features" && view !== "reminders" ? (
+          ) : view !== "folder" && view !== "todo" && view !== "features" && view !== "reminders" && view !== "notebook" ? (
             <div className="crumbs lib-title">
               <KindBadge kind={view} size={24} />
               <strong>{libLabel}</strong>

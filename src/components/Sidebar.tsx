@@ -7,9 +7,9 @@ import { consumeLongPress } from "../longPress";
 import { IS_MOBILE } from "../platform";
 
 /** "folder" = browsing folders; otherwise a Library section listing one kind from every folder. */
-export type View = "folder" | "todo" | "features" | "reminders" | Exclude<Kind, "folder">;
+export type View = "folder" | "todo" | "features" | "reminders" | "notebook" | Exclude<Kind, "folder">;
 /** Views that are their own page, not a list of items. */
-export const PAGE_VIEWS: View[] = ["todo", "features", "reminders"];
+export const PAGE_VIEWS: View[] = ["todo", "features", "reminders", "notebook"];
 
 export const LIBRARY: { kind: Exclude<Kind, "folder">; label: string }[] = [
   { kind: "note", label: "Notes" },
@@ -193,6 +193,13 @@ export function Sidebar(props: Props) {
             <Icon name="check" size={13} />
           </span>
           <span className="tree-name">To-do</span>
+        </div>
+
+        <div className={`tree-row lib ${view === "notebook" ? "active" : ""}`} onClick={() => onView("notebook")}>
+          <span className="todo-badge nb-badge">
+            <Icon name="book" size={13} />
+          </span>
+          <span className="tree-name">Notebook</span>
         </div>
 
         {!IS_MOBILE && (
