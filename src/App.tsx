@@ -19,7 +19,7 @@ import { loadFolderIcons } from "./folderIcons";
 import { listen } from "@tauri-apps/api/event";
 import type { Reminder } from "./api";
 import { TodoPage } from "./components/TodoPage";
-import { NotebookPage } from "./components/NotebookPage";
+import { NotebookFile, NotebookPage, migrateOldNotebooks, newBookJson } from "./components/NotebookPage";
 import { FeaturesPage } from "./components/FeaturesPage";
 import { FolderGlyph, KindBadge } from "./components/TypeIcon";
 import { useDragMove, type Place } from "./useDragMove";
@@ -70,6 +70,7 @@ const FILTERS: { key: Kind | "all"; label: string }[] = [
   { key: "video", label: "Videos" },
   { key: "message", label: "Messages" },
   { key: "board", label: "Whiteboards" },
+  { key: "notebook", label: "Notebooks" },
   { key: "doc", label: "Files" },
 ];
 
@@ -84,6 +85,8 @@ export default function App() {
   const [view, setView] = useState<View>("folder");
   const [library, setLibrary] = useState<Item[]>([]);
   const [page, setPage] = useState<Item | null>(null);
+  /** Bumped on every refresh, so pages that list things (Notebooks) reload too. */
+  const [stamp, setStamp] = useState(0);
   const [items, setItems] = useState<Item[]>([]);
   const [filter, setFilter] = useState<Kind | "all">("all");
   const [query, setQuery] = useState("");
@@ -162,6 +165,7 @@ export default function App() {
       const [f, i] = await Promise.all([api.listFolders(), api.listItems(currentRef.current), loadFolderIcons()]);
       setFolders(f);
       setItems(i);
+      setStamp((n) => n + 1);
       if (viewRef.current !== "folder" && !PAGE_VIEWS.includes(viewRef.current)) setLibrary(await api.search(`type:${viewRef.current}`));
     } catch (err) {
       // Folder probably vanished (deleted/renamed outside the app): fall back to the top level.
@@ -172,6 +176,15 @@ export default function App() {
   }, [vault, query, runSearch, notify]);
 
   refreshRef.current = refresh;
+  // Notebooks from older versions lived in the hidden .vault folder: move them into a real folder.
+  useEffect(() => {
+    if (!vault) return;
+    migrateOldNotebooks().then((moved) => {
+      if (!moved) return;
+      notify('Your notebooks are now files in the "Notebooks" folder');
+      refreshRef.current();
+    });
+  }, [vault, notify]);
   useEffect(() => {
     refresh();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -258,7 +271,7 @@ export default function App() {
   const openItem = useCallback(
     (item: Item) => {
       if (item.kind === "folder") goTo(item.path);
-      else if (item.kind === "note" || item.kind === "board")
+      else if (item.kind === "note" || item.kind === "board" || item.kind === "notebook")
         navigate({ view: "folder", folder: parentOf(item.path), pagePath: item.path }, item);
       else setViewing(item);
     },
@@ -367,6 +380,21 @@ export default function App() {
       fields: [{ key: "title", label: "Name", placeholder: "Untitled board" }],
       onSubmit: async (v) => {
         const path = await api.createBoard(currentRef.current, v.title || "Untitled board");
+        await refresh();
+        openItem(await api.getItem(path));
+      },
+    });
+  }, [refresh, openItem]);
+
+  const newNotebook = useCallback(() => {
+    setModal({
+      type: "form",
+      title: "New notebook",
+      submitLabel: "Create",
+      fields: [{ key: "title", label: "Name", placeholder: "Notebook" }],
+      onSubmit: async (v) => {
+        const name = v.title || "Notebook";
+        const path = await api.createNotebook(currentRef.current, name, newBookJson(name));
         await refresh();
         openItem(await api.getItem(path));
       },
@@ -873,7 +901,16 @@ export default function App() {
         {view === "todo" && !page ? (
           <TodoPage onMenu={() => setDrawer(true)} notify={notify} />
         ) : view === "notebook" && !page ? (
-          <NotebookPage onMenu={() => setDrawer(true)} notify={notify} />
+          <NotebookPage
+            onMenu={() => setDrawer(true)}
+            notify={notify}
+            onOpen={openItem}
+            onGoFolder={goTo}
+            onItemMenu={(item, x, y) => setMenu({ target: item, x, y })}
+            onChanged={refresh}
+            folder={current}
+            stamp={stamp}
+          />
         ) : view === "reminders" && !page ? (
           <RemindersPage
             onMenu={() => setDrawer(true)}
@@ -882,6 +919,20 @@ export default function App() {
           />
         ) : view === "features" && !page ? (
           <FeaturesPage onMenu={() => setDrawer(true)} />
+        ) : page?.kind === "notebook" ? (
+          <NotebookFile
+            item={page}
+            onBack={goBack}
+            onGoFolder={goTo}
+            onRename={async (title) => {
+              const newPath = await api.rename(page.path, title);
+              await followPath(page.path, newPath);
+              refresh();
+              return newPath;
+            }}
+            onChanged={refresh}
+            notify={notify}
+          />
         ) : page ? (
           <NotePage
             item={page}
@@ -958,6 +1009,9 @@ export default function App() {
                 </button>
                 <button onClick={newBoard}>
                   <Icon name="board" size={16} /> Whiteboard
+                </button>
+                <button onClick={newNotebook}>
+                  <Icon name="notebook" size={16} /> Notebook
                 </button>
                 <hr />
                 {IS_MOBILE && (

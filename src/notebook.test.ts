@@ -53,3 +53,4 @@ describe("pdf", () => {
     offsets.forEach((o, i) => expect(text.slice(o).startsWith(`${i + 1} 0 obj`)).toBe(true));
   });
 });
+

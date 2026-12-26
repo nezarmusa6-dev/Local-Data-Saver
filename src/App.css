@@ -1,3 +1,48 @@
+/* The whiteboard's hand-written font (Excalifont, served from /fonts by the postinstall copy), split by
+   character range exactly as Excalidraw loads it. Used for notebook text. */
+@font-face {
+  font-family: "VaultHand";
+  src: url("/fonts/Excalifont/Excalifont-Regular-a88b72a24fb54c9f94e3b5fdaa7481c9.woff2") format("woff2");
+  unicode-range: U+20-7e,U+a0-a3,U+a5-a6,U+a8-ab,U+ad-b1,U+b4,U+b6-b8,U+ba-ff,U+131,U+152-153,U+2bc,U+2c6,U+2da,U+2dc,U+304,U+308,U+2013-2014,U+2018-201a,U+201c-201e,U+2020,U+2022,U+2024-2026,U+2030,U+2039-203a,U+20ac,U+2122,U+2212;
+  font-display: swap;
+}
+@font-face {
+  font-family: "VaultHand";
+  src: url("/fonts/Excalifont/Excalifont-Regular-be310b9bcd4f1a43f571c46df7809174.woff2") format("woff2");
+  unicode-range: U+100-130,U+132-137,U+139-149,U+14c-151,U+154-17e,U+192,U+1fc-1ff,U+218-21b,U+237,U+1e80-1e85,U+1ef2-1ef3,U+2113;
+  font-display: swap;
+}
+@font-face {
+  font-family: "VaultHand";
+  src: url("/fonts/Excalifont/Excalifont-Regular-b9dcf9d2e50a1eaf42fc664b50a3fd0d.woff2") format("woff2");
+  unicode-range: U+400-45f,U+490-491,U+2116;
+  font-display: swap;
+}
+@font-face {
+  font-family: "VaultHand";
+  src: url("/fonts/Excalifont/Excalifont-Regular-41b173a47b57366892116a575a43e2b6.woff2") format("woff2");
+  unicode-range: U+37e,U+384-38a,U+38c,U+38e-393,U+395-3a1,U+3a3-3a8,U+3aa-3cf,U+3d7;
+  font-display: swap;
+}
+@font-face {
+  font-family: "VaultHand";
+  src: url("/fonts/Excalifont/Excalifont-Regular-3f2c5db56cc93c5a6873b1361d730c16.woff2") format("woff2");
+  unicode-range: U+2c7,U+2d8-2d9,U+2db,U+2dd,U+302,U+306-307,U+30a-30c,U+326-328,U+212e,U+2211,U+fb01-fb02;
+  font-display: swap;
+}
+@font-face {
+  font-family: "VaultHand";
+  src: url("/fonts/Excalifont/Excalifont-Regular-349fac6ca4700ffec595a7150a0d1e1d.woff2") format("woff2");
+  unicode-range: U+462-463,U+472-475,U+4d8-4d9,U+4e2-4e3,U+4e6-4e9,U+4ee-4ef;
+  font-display: swap;
+}
+@font-face {
+  font-family: "VaultHand";
+  src: url("/fonts/Excalifont/Excalifont-Regular-623ccf21b21ef6b3a0d87738f77eb071.woff2") format("woff2");
+  unicode-range: U+300-301,U+303;
+  font-display: swap;
+}
+
 :root {
   --bg: #0e1014;
   --panel: #15181e;
@@ -710,6 +755,9 @@ hr {
 }
 .kind-folder {
   --kc: var(--k-folder);
+}
+.kind-notebook {
+  --kc: #ff9f5a;
 }
 
 /* ---------- empty / drop ---------- */
@@ -2703,8 +2751,18 @@ body.dragging-item .tree-tail {
 .todo-title svg {
   color: var(--ok);
 }
+.todo-page {
+  --page-w: 760px;
+}
 .todo-page .content {
-  max-width: 760px;
+  max-width: var(--page-w);
+  width: 100%;
+  margin: 0 auto;
+}
+/* On wide (fullscreen) windows the content is a centred column: keep its header in the same column
+   instead of pinned to the far left and right edges. */
+.todo-page > .topbar {
+  max-width: var(--page-w);
   width: 100%;
   margin: 0 auto;
 }
@@ -2958,6 +3016,9 @@ body.dragging-item .tree-tail {
   background: color-mix(in srgb, var(--accent) 18%, transparent);
   color: var(--accent);
 }
+.feat-page {
+  --page-w: 1100px;
+}
 .feat-layout {
   flex: 1;
   min-height: 0;
@@ -3143,8 +3204,10 @@ body.dragging-item .tree-tail {
   background: none;
   color: var(--text);
 }
+.rem-page {
+  --page-w: 900px;
+}
 .rem-page .content {
-  max-width: 900px;
   outline: none;
 }
 .rem-chips {
@@ -3945,8 +4008,8 @@ html.overlay-window #root {
 .nb-title svg {
   color: #ff9f5a;
 }
-.nb-shelf-page .content {
-  max-width: 1100px;
+.nb-shelf-page {
+  --page-w: 1240px;
 }
 .nb-shelf {
   display: grid;
@@ -4049,7 +4112,8 @@ html.overlay-window #root {
   font-weight: 600;
   padding: 5px 8px;
   min-width: 80px;
-  width: 260px;
+  field-sizing: content;
+  max-width: 34vw;
 }
 .nb-name:hover,
 .nb-name:focus {
@@ -4058,8 +4122,13 @@ html.overlay-window #root {
   outline: none;
 }
 .nb-pages-label {
-  font-size: 12.5px;
+  font-size: 12px;
   white-space: nowrap;
+  color: var(--muted);
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 3px 10px;
 }
 .nb-top-actions {
   margin-left: auto;
@@ -4450,32 +4519,109 @@ html.overlay-window #root {
 /* index page: rows sit on the ruled lines (32 apart, first rule at 107) */
 .nb-index {
   padding: 0 36px 0 84px;
+  --cover: #5b6ae0;
+}
+.nb-index-ribbon {
+  position: absolute;
+  top: 0;
+  right: 50px;
+  width: 24px;
+  height: 58px;
+  background: var(--cover);
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 86%, 0 100%);
+  box-shadow: inset 0 -2px 0 rgba(0, 0, 0, 0.15);
+  filter: drop-shadow(0 2px 2px rgba(0, 0, 0, 0.25));
 }
 .nb-index-head {
   position: absolute;
   left: 84px;
-  top: 38px;
+  top: 20px;
   margin: 0;
-  font-size: 30px;
-  line-height: 32px;
-  font-weight: 700;
+  font-family: "VaultHand", "Segoe Print", cursive;
+  font-size: 40px;
+  line-height: 44px;
+  font-weight: 400;
+}
+.nb-index-swash {
+  position: absolute;
+  left: 84px;
+  top: 62px;
+  width: 132px;
+  height: 12px;
+  overflow: visible;
+}
+.nb-index-swash path {
+  fill: none;
+  stroke: var(--cover);
+  stroke-width: 3;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
 }
 .nb-index-book {
   position: absolute;
   left: 84px;
-  top: 82px;
+  right: 36px;
+  top: 84px;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  white-space: nowrap;
+}
+.nb-index-book-name {
   font-size: 14px;
-  opacity: 0.6;
+  font-weight: 600;
+  opacity: 0.75;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.nb-index-stats {
+  font-size: 12px;
+  opacity: 0.45;
+}
+.nb-index-num {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin: 0 10px 7px 0;
+  border-radius: 50%;
+  background: var(--cover);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  display: grid;
+  place-items: center;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+}
+.nb-index-bullet {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin: 0 10px 11px 24px;
+  border-radius: 50%;
+  border: 2px solid var(--cover);
 }
 .nb-index-empty {
   position: absolute;
   left: 84px;
   right: 40px;
-  top: 118px;
+  top: 108px;
   margin: 0;
   font-size: 14px;
-  line-height: 32px;
-  opacity: 0.7;
+}
+.nb-index-empty-row {
+  height: 32px;
+  display: flex;
+  align-items: flex-end;
+  opacity: 0.75;
+}
+.nb-index-empty-row > span:last-child {
+  padding-bottom: 8px;
+}
+.nb-index-empty-row.hint {
+  padding-bottom: 8px;
+  font-size: 13px;
+  opacity: 0.5;
 }
 .nb-index-list {
   position: absolute;
@@ -4494,9 +4640,11 @@ html.overlay-window #root {
   display: flex;
   align-items: flex-end;
   position: relative;
+  border-radius: 6px 6px 0 0;
+  transition: background 0.12s;
 }
-.nb-index-list li.level-2 {
-  padding-left: 22px;
+.nb-index-list li:hover {
+  background: color-mix(in srgb, var(--cover) 10%, transparent);
 }
 .nb-index-entry {
   flex: 1;
@@ -4506,18 +4654,28 @@ html.overlay-window #root {
   gap: 8px;
   background: none;
   border: 0;
-  padding: 0 0 7px;
+  padding: 0 4px 7px 0;
   color: inherit;
   font-size: 15px;
   text-align: left;
+}
+.level-2 > .nb-index-entry {
+  opacity: 0.85;
 }
 .level-1 > .nb-index-entry {
   font-size: 16px;
   font-weight: 600;
 }
+.nb-index-list li.font-hand > .nb-index-entry {
+  font-size: 18px;
+  font-weight: 400;
+  padding-bottom: 6px;
+}
+.nb-index-list li.font-hand.level-1 > .nb-index-entry {
+  font-size: 20px;
+}
 .nb-index-entry:not(:disabled):hover .nb-index-text {
-  color: var(--accent-2);
-  text-decoration: underline;
+  color: var(--cover);
 }
 .nb-index-entry:disabled {
   cursor: default;
@@ -4531,10 +4689,13 @@ html.overlay-window #root {
   flex: 1;
   min-width: 12px;
   border-bottom: 2px dotted currentColor;
-  opacity: 0.3;
+  opacity: 0.25;
   transform: translateY(-4px);
 }
 .nb-index-page {
+  font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  font-size: 14px;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 .nb-index-list input {
@@ -4550,7 +4711,7 @@ html.overlay-window #root {
 }
 .nb-index-actions {
   position: absolute;
-  right: -30px;
+  right: 4px;
   bottom: 6px;
   display: none;
   gap: 2px;
@@ -4561,9 +4722,6 @@ html.overlay-window #root {
 .nb-index-list li:hover .nb-index-page {
   visibility: hidden;
 }
-.nb-index-list li:hover .nb-index-actions {
-  right: 0;
-}
 .nb-index-actions button {
   width: 22px;
   height: 22px;
@@ -4571,7 +4729,7 @@ html.overlay-window #root {
   border-radius: 6px;
   display: grid;
   place-items: center;
-  background: rgba(124, 140, 255, 0.18);
+  background: color-mix(in srgb, var(--cover) 22%, transparent);
   color: inherit;
   padding: 0;
 }
@@ -4759,4 +4917,164 @@ html.overlay-window #root {
   width: 20px;
   height: 20px;
   padding: 0;
+}
+
+/* notebook: font switch, zoom */
+.nb-tools .nb-font {
+  width: 36px;
+  justify-content: center;
+  padding: 0 !important;
+  font-size: 15px;
+}
+.nb-tools .nb-font.hand {
+  font-family: "VaultHand", "Segoe Print", cursive;
+  font-size: 17px;
+}
+.nb-tools .nb-zoom-pct {
+  min-width: 52px;
+  justify-content: center;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.nb-scroll {
+  flex: none;
+  display: flex;
+}
+.nb-stage.zoomed .nb-scroll {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  padding: 16px 16px 76px;
+  scrollbar-width: thin;
+}
+/* margin: auto centres the book while it is smaller than the window, and lets it scroll when bigger */
+.nb-stage.zoomed .nb-book {
+  margin: auto;
+  filter: none;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.5);
+}
+.nb-scroll.can-pan .nb-page.live.tool-hand {
+  cursor: grab;
+}
+.nb-scroll.panning,
+.nb-scroll.panning .nb-page.live.tool-hand {
+  cursor: grabbing;
+}
+
+/* notebooks as files in folders */
+.tint-notebook {
+  background: radial-gradient(circle at 50% 40%, color-mix(in srgb, #ff9f5a 12%, transparent), transparent 70%);
+}
+.mini-book {
+  width: 74px;
+  aspect-ratio: 560 / 780;
+  border-radius: 3px 8px 8px 3px;
+  background:
+    linear-gradient(to right, rgba(0, 0, 0, 0.35) 0, rgba(0, 0, 0, 0.12) 6px, rgba(255, 255, 255, 0.08) 7px, transparent 11px),
+    linear-gradient(160deg, rgba(255, 255, 255, 0.16), transparent 55%),
+    var(--cover);
+  box-shadow: 2px 2px 0 #e9e4d6, 3px 3px 0 #cfc9b8, 0 8px 16px rgba(0, 0, 0, 0.45);
+  display: grid;
+  place-items: center;
+  padding: 8px 6px 8px 12px;
+  transition: transform 0.2s;
+}
+.card:hover .mini-book {
+  transform: translateY(-2px) rotate(-1deg);
+}
+.mini-book span {
+  background: #fbf7ec;
+  color: #2a2a2a;
+  font-size: 9.5px;
+  font-weight: 600;
+  padding: 3px 5px;
+  border-radius: 3px;
+  max-width: 100%;
+  text-align: center;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+}
+.nb-group + .nb-group {
+  margin-top: 30px;
+}
+.nb-group-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  background: none;
+  border: 0;
+  padding: 4px 8px;
+  margin-left: -8px;
+  border-radius: 8px;
+}
+.nb-group-head:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.nb-create {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 14px;
+  margin-bottom: 22px;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: var(--panel);
+}
+.nb-create input,
+.nb-create select {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: 10px;
+  padding: 9px 12px;
+  font: inherit;
+  outline: none;
+}
+.nb-create input {
+  flex: 1;
+  min-width: 180px;
+}
+.nb-create input:focus,
+.nb-create select:focus {
+  border-color: var(--accent);
+}
+.nb-create label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+}
+.nb-folder-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: none;
+  border: 0;
+  border-radius: 8px;
+  padding: 5px 6px;
+  color: var(--muted);
+  font-size: 13px;
+  white-space: nowrap;
+  max-width: 200px;
+  overflow: hidden;
+}
+.nb-folder-link:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.nb-section {
+  margin: 6px 0 12px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.is-mobile .nb-cover-actions {
+  opacity: 1;
 }

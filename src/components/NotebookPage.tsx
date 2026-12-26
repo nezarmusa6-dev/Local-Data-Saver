@@ -1,15 +1,17 @@
 // Notebook: a book of pages you open two at a time and turn like paper. Draw and write on every
 // page; titles you place go into the Index (the first page) and take you straight to their page.
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { api, errText, formatDate, importBlob, registerFlush } from "../api";
+import { api, errText, flushAll, formatDate, importBlob, parentOf, registerFlush, type FolderNode, type Item } from "../api";
 import { IS_MOBILE } from "../platform";
 import { Icon } from "../icons";
 import { HL_COLORS, linePath, penPath } from "./Ink";
 import { PAPERS, paperOf, paperStyle, type Paper } from "../paper";
 
-/** The list of notebooks; each notebook's pages are in its own file next to it. */
+/** Older versions kept notebooks in the hidden .vault folder; they are moved into real folders (see migrateOldNotebooks). */
 const LIST_FILE = ".vault/notebooks.json";
 const bookFile = (id: string) => `.vault/notebook-${id}.json`;
+/** Where moved notebooks from older versions go. */
+const MIGRATED_FOLDER = "Notebooks";
 
 /** Page size in page units (pages are scaled to fit the window). */
 export const PW = 560;
@@ -37,7 +39,16 @@ export interface TextBox {
   c: string;
   /** 0 = plain text, 1 = main title, 2 = sub-title. Titles are listed in the Index. */
   level: 0 | 1 | 2;
+  /** "hand" = the whiteboard's hand-written font; missing / "sans" = plain (older notebooks). */
+  font?: TextFont;
 }
+export type TextFont = "hand" | "sans";
+/** CSS font stacks; the PDF export draws with the same ones. */
+export const HAND_FONT = `"VaultHand", "Segoe Print", "Comic Sans MS", cursive`;
+export const SANS_FONT = `"Segoe UI Variable", "Segoe UI", system-ui, sans-serif`;
+export const fontOf = (t: Pick<TextBox, "font">) => (t.font === "hand" ? HAND_FONT : SANS_FONT);
+/** The hand font has no bold, so titles in it stay regular (size sets them apart). */
+export const weightOf = (t: Pick<TextBox, "font" | "level">) => (t.level && t.font !== "hand" ? 700 : 400);
 export interface NbPage {
   id: string;
   paper: string;
@@ -53,14 +64,6 @@ export interface Book {
   created: number;
   modified: number;
 }
-interface BookMeta {
-  id: string;
-  name: string;
-  cover: string;
-  pages: number;
-  created: number;
-  modified: number;
-}
 
 type Tool = "hand" | "pen" | "highlighter" | "eraser" | "line" | "arrow" | "rect" | "ellipse" | "text" | "title" | "subtitle";
 const TEXT_TOOLS: Tool[] = ["text", "title", "subtitle"];
@@ -71,6 +74,8 @@ const COLORS = ["auto", "#1f2328", "#ffffff", "#e03131", "#f08c00", "#f2c94c", "
 const WIDTHS = [2, 4, 7, 12];
 const SIZES = [14, 18, 24, 32, 44];
 const LEVEL_SIZE = { 1: 32, 2: 23 } as const;
+const ZOOM_MIN = 0.5;
+const ZOOM_MAX = 4;
 
 const newId = () => Math.random().toString(36).slice(2, 10);
 export const blankPage = (paper: string): NbPage => ({ id: newId(), paper, marks: [], texts: [] });
@@ -78,17 +83,18 @@ export const inkFor = (c: string, paper: Paper) => (c === "auto" || !c ? (paper.
 
 /** Titles in page order (top to bottom on each page): what the Index shows. */
 export function indexEntries(book: Pick<Book, "pages">) {
-  const out: { page: number; id: string; text: string; level: 1 | 2 }[] = [];
+  const out: { page: number; id: string; text: string; level: 1 | 2; font: TextFont }[] = [];
   book.pages.forEach((pg, i) => {
     pg.texts
       .filter((t) => t.level && t.text.trim())
       .sort((a, b) => a.y - b.y || a.x - b.x)
-      .forEach((t) => out.push({ page: i + 1, id: t.id, text: t.text.trim().split("\n")[0], level: t.level as 1 | 2 }));
+      .forEach((t) => out.push({ page: i + 1, id: t.id, text: t.text.trim().split("\n")[0], level: t.level as 1 | 2, font: t.font ?? "sans" }));
   });
   return out;
 }
 
-function normalizeBook(raw: any, id: string): Book {
+function normalizeBook(raw: any): Book {
+  const id: string = typeof raw?.id === "string" ? raw.id : newId();
   const pages: NbPage[] = Array.isArray(raw?.pages)
     ? raw.pages.map((p: any) => ({ id: p.id ?? newId(), paper: p.paper ?? "ruled", marks: p.marks ?? [], texts: p.texts ?? [] }))
     : [];
@@ -166,6 +172,7 @@ interface Live {
   color: string;
   width: number;
   textSize: number;
+  font: TextFont;
   editing: string | null;
   setEditing: (id: string | null) => void;
   /** Change this page; `key` merges a run of small edits (typing, dragging) into one undo step. */
@@ -208,7 +215,7 @@ const PageView = memo(function PageView({ page, num, side, live, focused }: { pa
       const level = tool === "title" ? 1 : tool === "subtitle" ? 2 : 0;
       const size = level ? LEVEL_SIZE[level] : live.textSize;
       const x = Math.min(pt[0], PW - 120);
-      const box: TextBox = { id: newId(), x, y: Math.max(4, pt[1] - size * 0.75), w: Math.max(120, PW - x - 36), text: "", size, c: live.color, level };
+      const box: TextBox = { id: newId(), x, y: Math.max(4, pt[1] - size * 0.75), w: Math.max(120, PW - x - 36), text: "", size, c: live.color, level, font: live.font };
       live.change((p) => ({ ...p, texts: [...p.texts, box] }));
       // After this click finishes, so the new box keeps the focus.
       window.setTimeout(() => live.setEditing(box.id), 0);
@@ -345,8 +352,8 @@ function TextBoxView({ box, color, live, flash }: { box: TextBox; color: string;
     window.addEventListener("pointerup", up);
   };
 
-  const style: React.CSSProperties = { left: box.x, top: box.y, width: box.w, fontSize: box.size, color };
-  const cls = `nb-text level-${box.level} ${editing ? "editing" : ""} ${flash ? "flash" : ""}`;
+  const style: React.CSSProperties = { left: box.x, top: box.y, width: box.w, fontSize: box.size, color, fontFamily: fontOf(box), fontWeight: weightOf(box) };
+  const cls = `nb-text level-${box.level} font-${box.font ?? "sans"} ${editing ? "editing" : ""} ${flash ? "flash" : ""}`;
   if (editing && live) {
     return (
       <div className={cls} style={style}>
@@ -408,22 +415,47 @@ const IndexPage = memo(function IndexPage({
   const paper = paperOf(book.indexPaper);
   const entries = useMemo(() => indexEntries(book), [book]);
   const [renaming, setRenaming] = useState<{ id: string; value: string } | null>(null);
+  // Main titles are numbered like chapters; sub-titles hang under them.
+  let chapter = 0;
   return (
     <div
       className={`nb-page nb-index ${side} ${paper.dark ? "dark" : ""} ${focused ? "focused" : ""}`}
-      style={{ ...paperStyle(paper, 1, [0, 0], { top: LINES_TOP, margin: true }), color: inkFor("auto", paper) }}
+      style={{ ...paperStyle(paper, 1, [0, 0], { top: LINES_TOP, margin: true }), color: inkFor("auto", paper), "--cover": book.cover } as React.CSSProperties}
       onPointerDown={() => onFocusPage?.()}
     >
+      <span className="nb-index-ribbon" />
       <h2 className="nb-index-head">Index</h2>
-      <div className="nb-index-book">{book.name}</div>
+      <svg className="nb-index-swash" viewBox="0 0 120 12" preserveAspectRatio="none" aria-hidden="true">
+        <path d="M2 8 C 30 2, 60 11, 118 4" />
+      </svg>
+      <div className="nb-index-book">
+        <span className="nb-index-book-name">{book.name}</span>
+        <span className="nb-index-stats">
+          {book.pages.length} page{book.pages.length === 1 ? "" : "s"}
+          {entries.length > 0 && ` · ${entries.length} heading${entries.length === 1 ? "" : "s"}`}
+        </span>
+      </div>
       {entries.length === 0 ? (
-        <p className="nb-index-empty">
-          Pick <b>Title</b> or <b>Sub-title</b> in the toolbar and click on any page to write a heading. Every heading shows up here, and clicking it opens its page.
-        </p>
+        <div className="nb-index-empty">
+          <div className="nb-index-empty-row">
+            <span className="nb-index-num">1</span>
+            <span>
+              Pick <b>Title</b> in the toolbar and click on a page
+            </span>
+          </div>
+          <div className="nb-index-empty-row sub">
+            <span className="nb-index-bullet" />
+            <span>
+              <b>Sub-title</b> adds a line under it
+            </span>
+          </div>
+          <div className="nb-index-empty-row hint">Every heading shows up here. Click one to open its page.</div>
+        </div>
       ) : (
         <ol className="nb-index-list">
           {entries.map((en) => (
-            <li key={en.id} className={`level-${en.level}`}>
+            <li key={en.id} className={`level-${en.level} font-${en.font}`}>
+              {en.level === 1 ? <span className="nb-index-num">{++chapter}</span> : <span className="nb-index-bullet" />}
               {renaming?.id === en.id ? (
                 <input
                   autoFocus
@@ -441,7 +473,9 @@ const IndexPage = memo(function IndexPage({
                 />
               ) : (
                 <button className="nb-index-entry" disabled={!live} onClick={() => onJump?.(en.page, en.id)} title={`Go to page ${en.page}`}>
-                  <span className="nb-index-text">{en.text}</span>
+                  <span className="nb-index-text" style={{ fontFamily: fontOf(en) }}>
+                    {en.text}
+                  </span>
                   <span className="nb-index-dots" />
                   <span className="nb-index-page">{en.page}</span>
                 </button>
@@ -468,7 +502,27 @@ const IndexPage = memo(function IndexPage({
 
 type Flip = { from: number; to: number; dir: 1 | -1 };
 
-function BookView({ book: initial, onBack, onSaved, notify }: { book: Book; onBack: () => void; onSaved: (b: Book) => void; notify: (t: string, e?: boolean) => void }) {
+function BookView({
+  book: initial,
+  path,
+  onBack,
+  onGoFolder,
+  onRename,
+  onSaved,
+  notify,
+}: {
+  book: Book;
+  /** The .notebook file in the vault. */
+  path: string;
+  onBack: () => void;
+  onGoFolder: (folder: string) => void;
+  /** Renames the file to match a new name. */
+  onRename: (title: string) => Promise<void>;
+  onSaved: () => void;
+  notify: (t: string, e?: boolean) => void;
+}) {
+  const pathRef = useRef(path);
+  pathRef.current = path;
   const [book, setBook] = useState(initial);
   const bookRef = useRef(book);
   bookRef.current = book;
@@ -479,6 +533,7 @@ function BookView({ book: initial, onBack, onSaved, notify }: { book: Book; onBa
   const [color, setColor] = useState("auto");
   const [width, setWidth] = useState(4);
   const [textSize, setTextSize] = useState(18);
+  const [font, setFontState] = useState<TextFont>(() => (localStorage.getItem("nb-font") === "sans" ? "sans" : "hand"));
   const [editing, setEditingState] = useState<string | null>(null);
   const editingRef = useRef(editing);
   const [focusV, setFocusV] = useState(1);
@@ -505,7 +560,78 @@ function BookView({ book: initial, onBack, onSaved, notify }: { book: Book; onBa
   }, []);
   const perView = box.w < 760 ? 1 : 2;
   const arrowRoom = perView === 2 ? 130 : 24;
-  const scale = Math.max(0.2, Math.min((box.w - arrowRoom) / (PW * perView), (box.h - 24) / PH));
+  const fit = Math.max(0.2, Math.min((box.w - arrowRoom) / (PW * perView), (box.h - 24) / PH));
+  // ---- zoom: 1 = the book fits the window; bigger scrolls ----
+  const [zoom, setZoom] = useState(1);
+  const scale = fit * zoom;
+  const zoomed = zoom > 1.001;
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const bookEl = useRef<HTMLDivElement>(null);
+  /** Where the zoom is centred: a point on the book (as a fraction) that stays under the same spot on screen. */
+  const anchor = useRef<{ fx: number; fy: number; px: number; py: number } | null>(null);
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+  const zoomTo = useCallback((z: number, at?: { x: number; y: number }) => {
+    const nz = Math.round(Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, z)) * 100) / 100;
+    if (nz === zoomRef.current) return;
+    const sc = scrollRef.current;
+    const bk = bookEl.current;
+    if (sc && bk) {
+      const r = bk.getBoundingClientRect();
+      const sr = sc.getBoundingClientRect();
+      const px = at ? at.x : sr.left + sr.width / 2;
+      const py = at ? at.y : sr.top + sr.height / 2;
+      anchor.current = { fx: (px - r.left) / r.width, fy: (py - r.top) / r.height, px: px - sr.left, py: py - sr.top };
+    }
+    setZoom(nz);
+  }, []);
+  useLayoutEffect(() => {
+    const a = anchor.current;
+    anchor.current = null;
+    const sc = scrollRef.current;
+    const bk = bookEl.current;
+    if (!a || !sc || !bk) return;
+    const r = bk.getBoundingClientRect();
+    const sr = sc.getBoundingClientRect();
+    sc.scrollLeft += r.left - sr.left + a.fx * r.width - a.px;
+    sc.scrollTop += r.top - sr.top + a.fy * r.height - a.py;
+  }, [zoom]);
+  // Ctrl + wheel (and touchpad pinch, which arrives as Ctrl + wheel) zooms around the pointer.
+  useEffect(() => {
+    const sc = scrollRef.current;
+    if (!sc) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      zoomTo(zoomRef.current * Math.exp(-e.deltaY * 0.0025), { x: e.clientX, y: e.clientY });
+    };
+    sc.addEventListener("wheel", onWheel, { passive: false });
+    return () => sc.removeEventListener("wheel", onWheel);
+  }, [zoomTo]);
+  /** Hand tool while zoomed in: drag to move around the page. */
+  const startPan = (e: React.PointerEvent) => {
+    const sc = scrollRef.current;
+    if (!sc) return;
+    e.preventDefault();
+    const sx = e.clientX;
+    const sy = e.clientY;
+    const l = sc.scrollLeft;
+    const t = sc.scrollTop;
+    sc.classList.add("panning");
+    const move = (ev: PointerEvent) => {
+      sc.scrollLeft = l - (ev.clientX - sx);
+      sc.scrollTop = t - (ev.clientY - sy);
+    };
+    const up = () => {
+      sc.classList.remove("panning");
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+  };
   const V = book.pages.length + 1; // the Index is page 0
   const vRef = useRef(V);
   vRef.current = V;
@@ -521,8 +647,8 @@ function BookView({ book: initial, onBack, onSaved, notify }: { book: Book; onBa
     dirty.current = false;
     const b = bookRef.current;
     try {
-      await api.writeText(bookFile(b.id), JSON.stringify(b));
-      onSaved(b);
+      await api.writeText(pathRef.current, JSON.stringify(b));
+      onSaved();
     } catch (err) {
       dirty.current = true;
       notify(errText(err), true);
@@ -758,9 +884,10 @@ function BookView({ book: initial, onBack, onSaved, notify }: { book: Book; onBa
       const b = bookRef.current;
       const bytes = await notebookPdf(b);
       const name = (b.name.trim() || "Notebook").replace(/[\\/:*?"<>|]+/g, " ") + ".pdf";
-      const path = await importBlob("", new File([bytes as BlobPart], name, { type: "application/pdf" }));
-      notify(`Saved "${path}" in your vault`);
-      if (!IS_MOBILE) api.openItem(path).catch(() => {});
+      // Next to the notebook, in the same folder.
+      const pdf = await importBlob(parentOf(pathRef.current), new File([bytes as BlobPart], name, { type: "application/pdf" }));
+      notify(`Saved "${pdf}" in your vault`);
+      if (!IS_MOBILE) api.openItem(pdf).catch(() => {});
     } catch (err) {
       notify(`PDF export failed: ${errText(err)}`, true);
     } finally {
@@ -796,6 +923,11 @@ function BookView({ book: initial, onBack, onSaved, notify }: { book: Book; onBa
     setTextSize(s);
     if (editingBox) patchEditing({ size: s });
   };
+  const pickFont = (f: TextFont) => {
+    setFontState(f);
+    localStorage.setItem("nb-font", f);
+    if (editingBox) patchEditing({ font: f });
+  };
 
   // ---- keyboard ----
   const keys = useRef<(e: KeyboardEvent) => void>(() => {});
@@ -803,6 +935,18 @@ function BookView({ book: initial, onBack, onSaved, notify }: { book: Book; onBa
     const tag = (e.target as HTMLElement)?.tagName;
     if (tag === "INPUT" || tag === "TEXTAREA" || (e.target as HTMLElement)?.isContentEditable) return;
     const mod = e.ctrlKey || e.metaKey;
+    if (mod && (e.key === "=" || e.key === "+")) {
+      e.preventDefault();
+      return zoomTo(zoomRef.current * 1.25);
+    }
+    if (mod && e.key === "-") {
+      e.preventDefault();
+      return zoomTo(zoomRef.current / 1.25);
+    }
+    if (mod && e.key === "0") {
+      e.preventDefault();
+      return zoomTo(1);
+    }
     if (mod && e.key.toLowerCase() === "z") {
       e.preventDefault();
       return e.shiftKey ? redo() : undo();
@@ -832,11 +976,12 @@ function BookView({ book: initial, onBack, onSaved, notify }: { book: Book; onBa
     color,
     width,
     textSize,
+    font,
     editing,
     setEditing,
     change: (fn, key) => changePage(pg.id, fn, key),
     onFocusPage: () => setFocusV(v),
-    onSwipe: (e) => startTurn(e, null),
+    onSwipe: (e) => (zoomed ? startPan(e) : startTurn(e, null)),
     flash,
   });
 
@@ -912,19 +1057,29 @@ function BookView({ book: initial, onBack, onSaved, notify }: { book: Book; onBa
     <div className="nb-open">
       <header className="topbar nb-top">
         <div className="nav-btns">
-          <button className="icon-btn" onClick={onBack} title="All notebooks">
+          <button className="icon-btn" onClick={onBack} title="Back (Alt+←)">
             <Icon name="left" />
           </button>
         </div>
+        <button className="nb-folder-link" onClick={() => onGoFolder(parentOf(path))} title="Open the folder this notebook is in">
+          <Icon name="folder" size={14} /> {parentOf(path).split("/").pop() || "All folders"}
+          <Icon name="chevron" size={12} />
+        </button>
         <span className="nb-cover-dot" style={{ background: book.cover }} />
         <input
           className="nb-name"
           value={book.name}
           onChange={(e) => setBookAndSave({ ...bookRef.current, name: e.target.value, modified: Date.now() })}
-          onBlur={() => !bookRef.current.name.trim() && setBookAndSave({ ...bookRef.current, name: "Notebook" })}
+          onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
+          onBlur={() => {
+            const name = bookRef.current.name.trim() || "Notebook";
+            if (name !== bookRef.current.name) setBookAndSave({ ...bookRef.current, name });
+            // The file is named after the notebook.
+            onRename(name).catch((err) => notify(errText(err), true));
+          }}
           aria-label="Notebook name"
         />
-        <span className="muted nb-pages-label">{pageLabel}</span>
+        <span className="nb-pages-label">{pageLabel}</span>
         <div className="nb-top-actions">
           <button className="btn ghost" onClick={() => go(0)} disabled={at === 0} title="Go to the Index (Home)">
             <Icon name="ul" size={15} /> Index
@@ -994,6 +1149,20 @@ function BookView({ book: initial, onBack, onSaved, notify }: { book: Book; onBa
             </label>
           </div>
         )}
+        {showSize && (
+          <div className="ink-group nb-fonts">
+            {(
+              [
+                ["hand", "Hand-written, like the whiteboard"],
+                ["sans", "Plain"],
+              ] as const
+            ).map(([f, title]) => (
+              <button key={f} className={`nb-font ${f} ${(editingBox ? (editingBox.box.font ?? "sans") : font) === f ? "on" : ""}`} onClick={() => pickFont(f)} title={title}>
+                Aa
+              </button>
+            ))}
+          </div>
+        )}
         {showSize ? (
           <div className="ink-group">
             {SIZES.map((s) => (
@@ -1013,6 +1182,17 @@ function BookView({ book: initial, onBack, onSaved, notify }: { book: Book; onBa
             </div>
           )
         )}
+        <div className="ink-group nb-zoom">
+          <button onClick={() => zoomTo(zoom / 1.25)} disabled={zoom <= ZOOM_MIN} title="Zoom out (Ctrl −)">
+            <Icon name="zoomOut" size={16} />
+          </button>
+          <button className="nb-zoom-pct" onClick={() => zoomTo(1)} title="Fit the page to the window (Ctrl 0)">
+            {Math.round(zoom * 100)}%
+          </button>
+          <button onClick={() => zoomTo(zoom * 1.25)} disabled={zoom >= ZOOM_MAX} title="Zoom in (Ctrl +) · or Ctrl + scroll">
+            <Icon name="zoomIn" size={16} />
+          </button>
+        </div>
         <div className="ink-group">
           <button onClick={undo} disabled={!past.current.length} title="Undo (Ctrl Z)">
             <Icon name="undo" size={16} />
@@ -1065,11 +1245,12 @@ function BookView({ book: initial, onBack, onSaved, notify }: { book: Book; onBa
         </div>
       </div>
 
-      <div className="nb-stage" ref={stageRef} onPointerDown={() => menu && setMenu(null)}>
-        <button className={`nb-arrow left ${perView === 1 ? "floating" : ""}`} onClick={prev} disabled={at === 0 || !!flip} title="Previous page (←)">
+      <div className={`nb-stage ${zoomed ? "zoomed" : ""}`} ref={stageRef} onPointerDown={() => menu && setMenu(null)}>
+        <button className={`nb-arrow left ${perView === 1 || zoomed ? "floating" : ""}`} onClick={prev} disabled={at === 0 || !!flip} title="Previous page (←)">
           <Icon name="left" size={26} />
         </button>
-        <div className="nb-book" style={{ width: PW * perView * scale, height: PH * scale }}>
+        <div className={`nb-scroll ${zoomed && tool === "hand" ? "can-pan" : ""}`} ref={scrollRef}>
+        <div className="nb-book" ref={bookEl} style={{ width: PW * perView * scale, height: PH * scale }}>
           <div className={`nb-scaler ${perView === 2 ? "two" : "one"}`} style={{ width: PW * perView, height: PH, transform: `scale(${scale})` }}>
             {sides.map((side, i) => {
               const v = under[i];
@@ -1098,12 +1279,13 @@ function BookView({ book: initial, onBack, onSaved, notify }: { book: Book; onBa
             {!flip && canNext && <div className="nb-grab right" onPointerDown={(e) => startTurn(e, 1)} title="Drag or click to turn the page" />}
           </div>
         </div>
+        </div>
         {canNext || flip ? (
-          <button className={`nb-arrow right ${perView === 1 ? "floating" : ""}`} onClick={next} disabled={!!flip} title="Next page (→)">
+          <button className={`nb-arrow right ${perView === 1 || zoomed ? "floating" : ""}`} onClick={next} disabled={!!flip} title="Next page (→)">
             <Icon name="right" size={26} />
           </button>
         ) : (
-          <button className={`nb-arrow right add ${perView === 1 ? "floating" : ""}`} onClick={() => addPages(true)} title="Add new pages">
+          <button className={`nb-arrow right add ${perView === 1 || zoomed ? "floating" : ""}`} onClick={() => addPages(true)} title="Add new pages">
             <Icon name="plus" size={24} />
           </button>
         )}
@@ -1112,96 +1294,209 @@ function BookView({ book: initial, onBack, onSaved, notify }: { book: Book; onBa
   );
 }
 
-// ---------- the shelf of notebooks ----------
+// ---------- notebook files ----------
 
-export function NotebookPage({ onMenu, notify }: { onMenu: () => void; notify: (text: string, error?: boolean) => void }) {
-  const [list, setList] = useState<BookMeta[] | null>(null);
-  const [open, setOpen] = useState<Book | null>(null);
-  const listRef = useRef<BookMeta[]>([]);
+/** The JSON for a brand-new notebook. */
+export function newBookJson(name: string, cover = COVERS[Math.floor(Math.random() * COVERS.length)]): string {
+  const book: Book = {
+    id: Date.now().toString(36) + newId().slice(0, 4),
+    name,
+    cover,
+    indexPaper: "ruled",
+    pages: [blankPage("ruled"), blankPage("ruled"), blankPage("ruled")],
+    created: Date.now(),
+    modified: Date.now(),
+  };
+  return JSON.stringify(book);
+}
 
-  useEffect(() => {
-    api
-      .readText(LIST_FILE)
-      .then((t) => {
-        const parsed = JSON.parse(t);
-        return Array.isArray(parsed) ? parsed : [];
-      })
-      .catch(() => [])
-      .then((l: BookMeta[]) => {
-        listRef.current = l;
-        setList(l);
-      });
-  }, []);
-
-  const writeList = useCallback(
-    (next: BookMeta[]) => {
-      listRef.current = next;
-      setList(next);
-      api.writeText(LIST_FILE, JSON.stringify(next, null, 2)).catch((err) => notify(errText(err), true));
-    },
-    [notify],
-  );
-
-  const create = async () => {
-    const id = Date.now().toString(36) + newId().slice(0, 4);
-    const n = listRef.current.length;
-    const book: Book = {
-      id,
-      name: `Notebook ${n + 1}`,
-      cover: COVERS[n % COVERS.length],
-      indexPaper: "ruled",
-      pages: [blankPage("ruled"), blankPage("ruled"), blankPage("ruled")],
-      created: Date.now(),
-      modified: Date.now(),
-    };
+let migrating: Promise<boolean> | null = null;
+/**
+ * Older versions kept notebooks hidden in .vault. Move each one into a real "Notebooks" folder as a
+ * .notebook file, so it lives with everything else. Returns true if anything moved. Runs once.
+ */
+export function migrateOldNotebooks(): Promise<boolean> {
+  migrating ??= (async () => {
+    let list: { id: string; name: string }[];
     try {
-      await api.writeText(bookFile(id), JSON.stringify(book));
-      writeList([{ id, name: book.name, cover: book.cover, pages: book.pages.length, created: book.created, modified: book.modified }, ...listRef.current]);
-      setOpen(book);
+      const parsed = JSON.parse(await api.readText(LIST_FILE));
+      list = Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return false; // nothing to move
+    }
+    if (list.length) {
+      const top = await api.listFolders();
+      const folder = top.some((f) => f.path === MIGRATED_FOLDER) ? MIGRATED_FOLDER : await api.createFolder("", MIGRATED_FOLDER);
+      for (const m of list) {
+        let content: string;
+        try {
+          content = await api.readText(bookFile(m.id));
+        } catch {
+          continue; // its file is already gone
+        }
+        await api.createNotebook(folder, m.name || "Notebook", content);
+        await api.remove(bookFile(m.id)).catch(() => {});
+      }
+    }
+    await api.remove(LIST_FILE).catch(() => {});
+    return list.length > 0;
+  })().catch(() => {
+    migrating = null; // try again next time
+    return false;
+  });
+  return migrating;
+}
+
+/** A .notebook file opened as a full page. */
+export function NotebookFile({
+  item,
+  onBack,
+  onGoFolder,
+  onRename,
+  onChanged,
+  notify,
+}: {
+  item: Item;
+  onBack: () => void;
+  onGoFolder: (folder: string) => void;
+  /** Renames the file; resolves to its new path. */
+  onRename: (title: string) => Promise<string>;
+  onChanged: () => void;
+  notify: (t: string, e?: boolean) => void;
+}) {
+  const [book, setBook] = useState<Book | null>(null);
+  const [error, setError] = useState("");
+  // After renaming its own file, the open book stays as it is (same pages, same place, same undo).
+  const renamedTo = useRef<string | null>(null);
+  useEffect(() => {
+    if (renamedTo.current === item.path) return;
+    renamedTo.current = null;
+    let alive = true;
+    setBook(null);
+    setError("");
+    api
+      .readText(item.path)
+      .then((t) => alive && setBook(normalizeBook(t.trim() ? JSON.parse(t) : { name: item.title })))
+      .catch((err) => alive && setError(errText(err)));
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [item.path]);
+
+  const rename = async (title: string) => {
+    if (title === item.title) return;
+    await flushAll();
+    renamedTo.current = await onRename(title);
+  };
+
+  if (error)
+    return (
+      <div className="empty">
+        <Icon name="notebook" size={40} />
+        <h3>Couldn't open this notebook</h3>
+        <p>{error}</p>
+        <button className="btn" onClick={onBack}>
+          Back
+        </button>
+      </div>
+    );
+  if (!book) return <div className="viewer-loading">Opening notebook…</div>;
+  return <BookView key={book.id} book={book} path={item.path} onBack={onBack} onGoFolder={onGoFolder} onRename={rename} onSaved={onChanged} notify={notify} />;
+}
+
+// ---------- every notebook in the vault ----------
+
+/** Folder paths, children under their parent, for the "New notebook" picker. */
+function flatFolders(nodes: FolderNode[], depth = 0, out: { path: string; name: string; depth: number }[] = []) {
+  for (const n of nodes) {
+    out.push({ path: n.path, name: n.name, depth });
+    flatFolders(n.children, depth + 1, out);
+  }
+  return out;
+}
+
+export function NotebookPage({
+  onMenu,
+  notify,
+  onOpen,
+  onGoFolder,
+  onItemMenu,
+  onChanged,
+  folder,
+  stamp,
+}: {
+  /** Changes whenever the vault changed (rename, move, delete…): the list reloads. */
+  stamp: number;
+  onMenu: () => void;
+  notify: (text: string, error?: boolean) => void;
+  onOpen: (item: Item) => void;
+  onGoFolder: (folder: string) => void;
+  /** The app's right-click menu (rename, move, delete…). */
+  onItemMenu: (item: Item, x: number, y: number) => void;
+  onChanged: () => void;
+  /** The folder the user was last in: where new notebooks go by default. */
+  folder: string;
+}) {
+  const [list, setList] = useState<Item[] | null>(null);
+  const [creating, setCreating] = useState<{ name: string; folder: string } | null>(null);
+  const [folders, setFolders] = useState<{ path: string; name: string; depth: number }[]>([]);
+
+  const load = useCallback(async () => {
+    // (App starts this when the vault opens; waiting here makes sure the list includes them.)
+    await migrateOldNotebooks();
+    try {
+      setList(await api.search("type:notebook"));
+    } catch (err) {
+      notify(errText(err), true);
+      setList([]);
+    }
+  }, [notify]);
+  useEffect(() => {
+    void load();
+  }, [load, stamp]);
+
+  const startCreate = async () => {
+    const tree = flatFolders(await api.listFolders().catch(() => []));
+    setFolders(tree);
+    const def = folder && tree.some((f) => f.path === folder) ? folder : (tree[0]?.path ?? "");
+    setCreating({ name: "", folder: def });
+  };
+  const create = async () => {
+    if (!creating) return;
+    const name = creating.name.trim() || "Notebook";
+    try {
+      const path = await api.createNotebook(creating.folder, name, newBookJson(name));
+      setCreating(null);
+      onChanged();
+      onOpen(await api.getItem(path));
     } catch (err) {
       notify(errText(err), true);
     }
   };
 
-  const openBook = async (m: BookMeta) => {
+  const setCover = async (it: Item) => {
     try {
-      setOpen(normalizeBook(JSON.parse(await api.readText(bookFile(m.id))), m.id));
+      const raw = JSON.parse(await api.readText(it.path));
+      const cover = COVERS[(COVERS.indexOf(raw.cover) + 1) % COVERS.length];
+      await api.writeText(it.path, JSON.stringify({ ...raw, cover }));
+      setList((l) => l?.map((x) => (x.path === it.path ? { ...x, accent: cover } : x)) ?? l);
     } catch (err) {
-      notify(`Couldn't open "${m.name}": ${errText(err)}`, true);
+      notify(errText(err), true);
     }
   };
 
-  const remove = async (m: BookMeta) => {
-    if (!window.confirm(`Delete the notebook "${m.name}"? It goes to the vault's trash.`)) return;
-    try {
-      await api.remove(bookFile(m.id));
-    } catch {
-      /* file already gone */
+  // Grouped by the folder each notebook is in.
+  const groups = useMemo(() => {
+    const m = new Map<string, Item[]>();
+    for (const it of list ?? []) {
+      const f = parentOf(it.path);
+      m.set(f, [...(m.get(f) ?? []), it]);
     }
-    writeList(listRef.current.filter((x) => x.id !== m.id));
-  };
-
-  const setCover = (m: BookMeta) => {
-    const cover = COVERS[(COVERS.indexOf(m.cover) + 1) % COVERS.length];
-    writeList(listRef.current.map((x) => (x.id === m.id ? { ...x, cover } : x)));
-    api
-      .readText(bookFile(m.id))
-      .then((t) => api.writeText(bookFile(m.id), JSON.stringify({ ...JSON.parse(t), cover })))
-      .catch(() => {});
-  };
-
-  const onSaved = useCallback(
-    (b: Book) => {
-      const meta: BookMeta = { id: b.id, name: b.name, cover: b.cover, pages: b.pages.length, created: b.created, modified: b.modified };
-      const cur = listRef.current;
-      const old = cur.find((x) => x.id === b.id);
-      if (old && old.name === meta.name && old.pages === meta.pages && old.modified === meta.modified) return;
-      writeList([meta, ...cur.filter((x) => x.id !== b.id)]);
-    },
-    [writeList],
-  );
-
-  if (open) return <BookView key={open.id} book={open} onBack={() => setOpen(null)} onSaved={onSaved} notify={notify} />;
+    return [...m.entries()]
+      .sort(([a], [b]) => a.localeCompare(b, undefined, { numeric: true }))
+      .map(([f, items]) => [f, items.sort((a, b) => b.modified - a.modified)] as const);
+  }, [list]);
 
   return (
     <div className="todo-page nb-shelf-page">
@@ -1212,47 +1507,94 @@ export function NotebookPage({ onMenu, notify }: { onMenu: () => void; notify: (
           </button>
         </div>
         <h2 className="todo-title nb-title">
-          <Icon name="book" size={20} /> Notebook
+          <Icon name="book" size={20} /> Notebooks
         </h2>
         <span style={{ flex: 1 }} />
-        <button className="btn primary" onClick={create}>
+        <button className="btn primary" onClick={startCreate}>
           <Icon name="plus" size={15} /> New notebook
         </button>
       </header>
       <section className="content">
-        {list && list.length === 0 && (
+        {creating && (
+          <form
+            className="nb-create"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void create();
+            }}
+          >
+            <input autoFocus placeholder="Notebook name" value={creating.name} onChange={(e) => setCreating({ ...creating, name: e.target.value })} />
+            <label>
+              <span>in</span>
+              <select value={creating.folder} onChange={(e) => setCreating({ ...creating, folder: e.target.value })}>
+                <option value="">All folders (top level)</option>
+                {folders.map((f) => (
+                  <option key={f.path} value={f.path}>
+                    {"\u2003".repeat(f.depth) + f.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button className="btn primary" type="submit">
+              Create
+            </button>
+            <button className="btn ghost" type="button" onClick={() => setCreating(null)}>
+              Cancel
+            </button>
+          </form>
+        )}
+        {list && list.length === 0 && !creating && (
           <div className="empty">
             <Icon name="book" size={40} />
             <h3>No notebooks yet</h3>
-            <p>A notebook opens two pages at a time and you turn them like paper. Draw, write, pick lined, grid, dotted, white or black paper, and add titles that show up in its Index.</p>
-            <button className="btn primary" onClick={create}>
+            <p>
+              A notebook opens two pages at a time and you turn them like paper. It lives in one of your folders, next to your notes. Make one here, or with
+              <b> New → Notebook</b> inside any folder.
+            </p>
+            <button className="btn primary" onClick={startCreate}>
               <Icon name="plus" size={15} /> New notebook
             </button>
           </div>
         )}
-        <div className="nb-shelf">
-          {list?.map((m) => (
-            <div key={m.id} className="nb-cover" style={{ "--cover": m.cover } as React.CSSProperties} onClick={() => openBook(m)}>
-              <div className="nb-cover-art">
-                <span className="nb-cover-label">{m.name}</span>
-              </div>
-              <div className="nb-cover-info">
-                <strong>{m.name}</strong>
-                <span className="muted">
-                  {m.pages} page{m.pages === 1 ? "" : "s"} · {formatDate(m.modified)}
-                </span>
-              </div>
-              <div className="nb-cover-actions" onClick={(e) => e.stopPropagation()}>
-                <button className="icon-btn small" onClick={() => setCover(m)} title="Change the cover colour">
-                  <Icon name="palette" size={14} />
-                </button>
-                <button className="icon-btn small" onClick={() => remove(m)} title="Delete notebook">
-                  <Icon name="trash" size={14} />
-                </button>
-              </div>
+        {groups.map(([f, items]) => (
+          <div key={f} className="nb-group">
+            <button className="nb-section nb-group-head" onClick={() => onGoFolder(f)} title="Open this folder">
+              <Icon name="folder" size={14} /> {f ? f.split("/").join(" › ") : "All folders"}
+            </button>
+            <div className="nb-shelf">
+              {items.map((it) => (
+                <div
+                  key={it.path}
+                  className="nb-cover"
+                  style={{ "--cover": it.accent || COVERS[0] } as React.CSSProperties}
+                  onClick={() => onOpen(it)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    onItemMenu(it, e.clientX, e.clientY);
+                  }}
+                >
+                  <div className="nb-cover-art">
+                    <span className="nb-cover-label">{it.title}</span>
+                  </div>
+                  <div className="nb-cover-info">
+                    <strong>{it.title}</strong>
+                    <span className="muted">
+                      {it.subtitle} · {formatDate(it.modified)}
+                    </span>
+                  </div>
+                  <div className="nb-cover-actions" onClick={(e) => e.stopPropagation()}>
+                    <button className="icon-btn small" onClick={() => setCover(it)} title="Change the cover colour">
+                      <Icon name="palette" size={14} />
+                    </button>
+                    <button className="icon-btn small" onClick={(e) => onItemMenu(it, e.clientX, e.clientY)} title="Rename, move to another folder, delete…">
+                      <Icon name="more" size={14} />
+                    </button>
+                  </div>
+                </div>
+              ))}
             </div>
-          ))}
-        </div>
+          </div>
+        ))}
       </section>
     </div>
   );

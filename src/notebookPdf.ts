@@ -1,7 +1,7 @@
 // Notebook → PDF. Each page (the Index first) is drawn onto a canvas exactly like the screen
 // version and stored as a JPEG page in a small hand-written PDF file.
 import { linePath, penPath } from "./components/Ink";
-import { PW, PH, LINES_TOP, indexEntries, inkFor, type Book, type Mark, type NbPage, type TextBox } from "./components/NotebookPage";
+import { PW, PH, LINES_TOP, HAND_FONT, indexEntries, inkFor, fontOf, weightOf, type Book, type Mark, type NbPage, type TextBox } from "./components/NotebookPage";
 import { paperOf, type Paper } from "./paper";
 
 const SCALE = 2; // pixels per page unit: sharp enough to print
@@ -110,7 +110,7 @@ function wrap(ctx: CanvasRenderingContext2D, text: string, width: number): strin
 
 function drawText(ctx: CanvasRenderingContext2D, t: TextBox, paper: Paper) {
   ctx.save();
-  ctx.font = `${t.level ? 700 : 400} ${t.size}px ${FONT}`;
+  ctx.font = `${weightOf(t)} ${t.size}px ${fontOf(t)}`;
   ctx.fillStyle = inkFor(t.c, paper);
   ctx.textBaseline = "middle";
   const lh = t.size * 1.35;
@@ -140,38 +140,95 @@ const INDEX_ROW = 32;
 const INDEX_FIRST = LINES_TOP + INDEX_ROW;
 export const INDEX_ROWS = Math.floor((PH - 60 - INDEX_FIRST) / INDEX_ROW);
 
-function drawIndex(ctx: CanvasRenderingContext2D, book: Book, entries: ReturnType<typeof indexEntries>, first: boolean) {
+function drawIndex(ctx: CanvasRenderingContext2D, book: Book, entries: ReturnType<typeof indexEntries>, first: boolean, startChapter: number) {
   const paper = paperOf(book.indexPaper);
   drawPaper(ctx, paper);
   const ink = inkFor("auto", paper);
+  // ribbon bookmark in the cover colour
+  ctx.fillStyle = book.cover;
+  ctx.beginPath();
+  ctx.moveTo(PW - 74, 0);
+  ctx.lineTo(PW - 50, 0);
+  ctx.lineTo(PW - 50, 58);
+  ctx.lineTo(PW - 62, 50);
+  ctx.lineTo(PW - 74, 58);
+  ctx.closePath();
+  ctx.fill();
   ctx.fillStyle = ink;
   ctx.textBaseline = "alphabetic";
-  ctx.font = `700 30px ${FONT}`;
-  ctx.fillText(first ? "Index" : "Index (continued)", 84, LINES_TOP - 8);
-  ctx.globalAlpha = 0.6;
-  ctx.font = `14px ${FONT}`;
+  ctx.font = `40px ${HAND_FONT}`;
+  const head = first ? "Index" : "Index (continued)";
+  ctx.fillText(head, 84, LINES_TOP - 12);
+  // swash under the heading
+  ctx.save();
+  ctx.strokeStyle = book.cover;
+  ctx.lineWidth = 3;
+  ctx.lineCap = "round";
+  const hw = Math.min(ctx.measureText(head).width + 10, 260);
+  ctx.beginPath();
+  ctx.moveTo(86, LINES_TOP - 4);
+  ctx.bezierCurveTo(86 + hw * 0.25, LINES_TOP - 9, 86 + hw * 0.5, LINES_TOP + 1, 86 + hw, LINES_TOP - 7);
+  ctx.stroke();
+  ctx.restore();
+  ctx.font = `600 14px ${FONT}`;
+  ctx.globalAlpha = 0.75;
   ctx.fillText(book.name, 84, INDEX_FIRST - 9);
+  const nameW = ctx.measureText(book.name).width;
+  ctx.globalAlpha = 0.45;
+  ctx.font = `12px ${FONT}`;
+  const n = book.pages.length;
+  ctx.fillText(`${n} page${n === 1 ? "" : "s"}`, 84 + nameW + 10, INDEX_FIRST - 9);
   ctx.globalAlpha = 1;
+  let chapter = startChapter;
   entries.forEach((en, i) => {
     const y = INDEX_FIRST + INDEX_ROW * (i + 1) - 9;
-    const x = en.level === 2 ? 106 : 84;
-    ctx.font = en.level === 1 ? `600 16px ${FONT}` : `15px ${FONT}`;
+    const mid = y - 5;
+    if (en.level === 1) {
+      chapter++;
+      ctx.fillStyle = book.cover;
+      ctx.beginPath();
+      ctx.arc(84 + 10, mid, 10, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#fff";
+      ctx.font = `700 11px ${FONT}`;
+      ctx.textAlign = "center";
+      ctx.fillText(String(chapter), 84 + 10, mid + 4);
+      ctx.textAlign = "left";
+    } else {
+      ctx.strokeStyle = book.cover;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(112, mid, 3.5, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.fillStyle = ink;
+    const x = en.level === 2 ? 124 : 114;
+    const size = en.font === "hand" ? (en.level === 1 ? 20 : 18) : en.level === 1 ? 16 : 15;
+    ctx.font = `${en.level === 1 && en.font !== "hand" ? 600 : 400} ${size}px ${fontOf(en)}`;
     const right = PW - 36;
     const num = String(en.page);
+    const text0 = en.text;
+    ctx.save();
+    ctx.font = `600 14px ${FONT}`;
     const numW = ctx.measureText(num).width;
-    let text = en.text;
+    ctx.restore();
+    let text = text0;
     const room = right - numW - 24 - x;
     while (text.length > 1 && ctx.measureText(text).width > room) text = text.slice(0, -2) + "…";
+    ctx.globalAlpha = en.level === 2 ? 0.85 : 1;
     ctx.fillText(text, x, y);
+    const from = x + ctx.measureText(text).width + 8;
+    ctx.globalAlpha = 1;
+    ctx.font = `600 14px ${FONT}`;
     ctx.textAlign = "right";
     ctx.fillText(num, right, y);
     ctx.textAlign = "left";
     // dotted leader
-    ctx.globalAlpha = 0.35;
-    const from = x + ctx.measureText(text).width + 8;
-    for (let dx = from; dx < right - numW - 8; dx += 6) ctx.fillRect(dx, y - 2, 1.5, 1.5);
+    ctx.globalAlpha = 0.3;
+    for (let dx = from; dx < right - numW - 8; dx += 6) ctx.fillRect(dx, y - 4, 1.6, 1.6);
     ctx.globalAlpha = 1;
   });
+  return chapter;
 }
 
 function canvasJpeg(canvas: HTMLCanvasElement): Promise<Uint8Array> {
@@ -230,6 +287,8 @@ export function buildPdf(images: Uint8Array[], imgW: number, imgH: number, pageW
 
 /** The whole notebook as PDF bytes: the Index (as many pages as it needs), then every page. */
 export async function notebookPdf(book: Book): Promise<Uint8Array> {
+  // The hand-written font is only fetched once something uses it; the canvas needs it loaded first.
+  await document.fonts?.load(`20px ${HAND_FONT}`, "Index").catch(() => {});
   await document.fonts?.ready;
   const canvas = document.createElement("canvas");
   canvas.width = PW * SCALE;
@@ -243,8 +302,9 @@ export async function notebookPdf(book: Book): Promise<Uint8Array> {
     images.push(await canvasJpeg(canvas));
   };
   const entries = indexEntries(book);
+  let chapter = 0;
   for (let i = 0; i === 0 || i < entries.length; i += INDEX_ROWS) {
-    await page(() => drawIndex(ctx, book, entries.slice(i, i + INDEX_ROWS), i === 0));
+    await page(() => void (chapter = drawIndex(ctx, book, entries.slice(i, i + INDEX_ROWS), i === 0, chapter)));
   }
   for (let i = 0; i < book.pages.length; i++) await page(() => drawPage(ctx, book.pages[i], i + 1));
   return buildPdf(images, canvas.width, canvas.height, PW, PH);

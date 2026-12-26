@@ -69,6 +69,11 @@ const paths: Record<string, string> = {
   subhead: "M4 6v12M12 6v12M4 12h8M16 11l3-2v10",
   paper: "M6 3h12v18H6zM9 8h6M9 12h6M9 16h4",
   vault: "M4 4h16v16H4zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM12 9V7M12 17v-2M9 12H7M17 12h-2",
+  notebook: "M5 4h11a3 3 0 0 1 3 3v13H7a2 2 0 0 1-2-2zM5 18a2 2 0 0 1 2-2h12M9 8h6",
+  zoomIn: "M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM21 21l-4.3-4.3M11 8v6M8 11h6",
+  zoomOut: "M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM21 21l-4.3-4.3M8 11h6",
+  fit: "M4 9V5a1 1 0 0 1 1-1h4M15 4h4a1 1 0 0 1 1 1v4M20 15v4a1 1 0 0 1-1 1h-4M9 20H5a1 1 0 0 1-1-1v-4",
+  folderPlus: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM12 10v6M9 13h6",
 };
 
 export function Icon({ name, size = 18, className }: { name: string; size?: number; className?: string }) {
@@ -100,4 +105,5 @@ export const kindLabel: Record<Kind, string> = {
   audio: "Audio",
   doc: "File",
   board: "Whiteboard",
+  notebook: "Notebook",
 };

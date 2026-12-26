@@ -81,6 +81,15 @@ export function ItemCard({
         </div>
       );
       break;
+    case "notebook":
+      body = (
+        <div className="card-center tint-notebook">
+          <div className="mini-book" style={{ "--cover": item.accent || "#5b6ae0" } as React.CSSProperties}>
+            <span>{item.title}</span>
+          </div>
+        </div>
+      );
+      break;
     case "folder":
       body = (
         <div className="card-center tint-folder">
@@ -104,7 +113,7 @@ export function ItemCard({
   }
 
   const meta =
-    item.kind === "folder" || item.kind === "board"
+    item.kind === "folder" || item.kind === "board" || item.kind === "notebook"
       ? item.subtitle
       : item.kind === "message" && item.subtitle
         ? item.subtitle

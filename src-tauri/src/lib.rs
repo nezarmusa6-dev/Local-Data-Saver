@@ -43,6 +43,8 @@ const SYSTEM_DIR: &str = ".vault";
 const MESSAGE_SUFFIX: &str = ".message.md";
 const RICH_NOTE_SUFFIX: &str = ".note.html";
 const BOARD_SUFFIX: &str = ".excalidraw";
+/// A notebook: pages, ink and text as JSON (see NotebookPage.tsx).
+const NOTEBOOK_SUFFIX: &str = ".notebook";
 /// Two-part extensions that must stay together when splitting a file name.
 const COMPOUND_SUFFIXES: [&str; 2] = [MESSAGE_SUFFIX, RICH_NOTE_SUFFIX];
 const PREVIEW_CHARS: usize = 280;
@@ -243,6 +245,7 @@ fn kind_of(suffix: &str, is_dir: bool) -> &'static str {
         MESSAGE_SUFFIX => "message",
         RICH_NOTE_SUFFIX | ".md" | ".txt" => "note",
         BOARD_SUFFIX => "board",
+        NOTEBOOK_SUFFIX => "notebook",
         ".url" => "link",
         ".jpg" | ".jpeg" | ".png" | ".gif" | ".webp" | ".bmp" | ".svg" | ".avif" | ".ico" => {
             "photo"
@@ -267,6 +270,8 @@ struct Item {
     preview: Option<String>,
     url: Option<String>,
     subtitle: Option<String>,
+    /// A colour that goes with the item (a notebook's cover).
+    accent: Option<String>,
     locked: bool,
     lock_inherited: bool,
 }
@@ -377,6 +382,7 @@ fn make_item(root: &Path, abs: &Path) -> Option<(Item, Option<String>)> {
         preview: None,
         url: None,
         subtitle: None,
+        accent: None,
         locked: false,
         lock_inherited: false,
     };
@@ -436,6 +442,36 @@ fn make_item(root: &Path, abs: &Path) -> Option<(Item, Option<String>)> {
             if let Some(raw) = read_small(abs, meta.len()) {
                 item.url = parse_url_file(&raw);
                 text = item.url.clone();
+            }
+        }
+        "notebook" => {
+            if let Some(json) = (meta.len() < 50 * 1024 * 1024)
+                .then(|| fs::read_to_string(abs).ok())
+                .flatten()
+                .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            {
+                item.accent = json["cover"].as_str().map(String::from);
+                let pages = json["pages"].as_array().map(|a| a.as_slice()).unwrap_or(&[]);
+                item.subtitle = Some(format!("{} page{}", pages.len(), if pages.len() == 1 { "" } else { "s" }));
+                // Headings first (they make the preview), then every other bit of text, for search.
+                let mut heads = vec![];
+                let mut rest = vec![];
+                for pg in pages {
+                    for t in pg["texts"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
+                        if let Some(s) = t["text"].as_str().filter(|s| !s.trim().is_empty()) {
+                            if t["level"].as_u64().unwrap_or(0) > 0 {
+                                heads.push(s.trim().to_string());
+                            } else {
+                                rest.push(s.to_string());
+                            }
+                        }
+                    }
+                }
+                if !heads.is_empty() {
+                    item.preview = Some(clip(&heads.join(" · ")));
+                }
+                heads.extend(rest);
+                text = Some(heads.join("\n"));
             }
         }
         "folder" => {
@@ -694,6 +730,15 @@ fn create_board(state: State<AppState>, folder: String, title: String) -> Res<St
         "files": {}
     });
     fs::write(&p, serde_json::to_string(&empty).map_err(e)?).map_err(e)?;
+    Ok(to_rel(&root, &p))
+}
+
+/// A new notebook file in `folder`; `content` is its JSON (the app builds the first pages).
+#[tauri::command]
+fn create_notebook(state: State<AppState>, folder: String, title: String, content: String) -> Res<String> {
+    let root = vault(&state)?;
+    let p = unique_path(&resolve(&root, &folder)?, &sanitize(&title), NOTEBOOK_SUFFIX);
+    fs::write(&p, content).map_err(e)?;
     Ok(to_rel(&root, &p))
 }
 
@@ -1445,6 +1490,7 @@ fn search_blocking(root: PathBuf, query: String, folder: Option<String>, index: 
                 "msg" => "message".into(),
                 "file" | "document" | "pdf" => "doc".into(),
                 "whiteboard" | "drawing" => "board".into(),
+                "book" => "notebook".into(),
                 other => other.into(),
             });
         } else {
@@ -1521,6 +1567,7 @@ mod tests {
         assert_eq!(split_name("Trip.note.html", false), ("Trip".into(), ".note.html".into()));
         assert_eq!(kind_of(".note.html", false), "note");
         assert_eq!(kind_of(".excalidraw", false), "board");
+        assert_eq!(kind_of(".notebook", false), "notebook");
     }
 
     #[test]
@@ -1665,6 +1712,7 @@ pub fn run() {
             move_entry,
             create_note,
             create_board,
+            create_notebook,
             read_text,
             write_text,
             save_link,

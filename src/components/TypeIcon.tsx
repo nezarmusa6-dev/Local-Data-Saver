@@ -12,6 +12,7 @@ export const KIND_COLOR: Record<Kind, string> = {
   audio: "#ff9f5a",
   doc: "#9aa4b6",
   board: "#ffc857",
+  notebook: "#ff9f5a",
 };
 
 /** Filled square badge with the type's glyph: the small icon used everywhere for a kind. */

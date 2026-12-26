@@ -1,6 +1,6 @@
 import { invoke, convertFileSrc } from "@tauri-apps/api/core";
 
-export type Kind = "folder" | "note" | "message" | "link" | "photo" | "video" | "audio" | "doc" | "board";
+export type Kind = "folder" | "note" | "message" | "link" | "photo" | "video" | "audio" | "doc" | "board" | "notebook";
 
 export interface Item {
   name: string;
@@ -13,6 +13,8 @@ export interface Item {
   preview: string | null;
   url: string | null;
   subtitle: string | null;
+  /** A colour that goes with the item (a notebook's cover). */
+  accent?: string | null;
   /** Protected from deletion. */
   locked: boolean;
   /** Not locked itself, but inside a locked folder (so also protected). */
@@ -67,6 +69,7 @@ export const api = {
   move: (path: string, destFolder: string) => invoke<string>("move_entry", { path, destFolder }),
   createNote: (folder: string, title: string) => invoke<string>("create_note", { folder, title }),
   createBoard: (folder: string, title: string) => invoke<string>("create_board", { folder, title }),
+  createNotebook: (folder: string, title: string, content: string) => invoke<string>("create_notebook", { folder, title, content }),
   readText: (path: string) => invoke<string>("read_text", { path }),
   writeText: (path: string, content: string) => invoke<void>("write_text", { path, content }),
   saveLink: (folder: string, url: string, title: string) => invoke<string>("save_link", { folder, url, title }),
